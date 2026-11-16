@@ -327,6 +327,47 @@ def save_state(root: Path, **upd) -> dict:
     return st
 
 
+DEPLOY_MARK = ".claude/.last-deploy-sha"
+# 「すべてコミット済みか」の判定で数えない記録用のファイル（フックや kdeploy 自身が書き換え、未コミットのまま残りやすい）
+BOOKKEEPING = {DEPLOY_MARK, ".kusakabe/.gitignore"}
+
+
+def committed_head(root: Path, names: list[str]) -> str:
+    """送るファイルがすべてコミット済み（未コミットの変更・未追跡のファイルが無い）なら、その版（HEAD）を返す。
+    そうでなければ ""。git でないフォルダも ""（送った中身がどの版か言えないため）"""
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              capture_output=True, check=True).stdout.decode("utf-8").strip()
+        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--untracked-files=all"],
+                             capture_output=True, check=True).stdout.decode("utf-8")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    sent, parts, i = set(names), out.split("\0"), 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        if e[0] in "RC":   # 名前の変更・複製は、次の項目が元の名前
+            i += 1
+        if e[3:] in sent and e[3:] not in BOOKKEEPING:
+            return ""
+    return head
+
+
+def mark_deployed(root: Path, head: str) -> None:
+    """自動デプロイのフック（~/.claude/hooks/auto-deploy.sh）が見る記録 .claude/.last-deploy-sha を、出した版にする。
+    これが古いままだと、そのフォルダのセッションがターンを終えたときに、フックが deploy.sh で同じ中身をもう一度出す
+    （2026-11-16、app-attendance-mail の 00010-zej）。deploy.sh の無いフォルダはフックの対象外なので書かない"""
+    if not head or not (root / "deploy.sh").is_file():
+        return
+    try:
+        (root / ".claude").mkdir(exist_ok=True)
+        (root / DEPLOY_MARK).write_text(head + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def record_commit(root: Path, app_id: str, d: dict) -> None:
     """GitHub に記録された版を、このフォルダの「もとにした版」にする（反映の成否に関係なく main はこの版になっている）"""
     sha = d.get("commit_sha") or ""
@@ -601,6 +642,7 @@ def cmd_deploy(a) -> int:
         print("送りませんでした：" + why)
         return 4
     names = list_files(root)
+    head = committed_head(root, names)   # 送る時点で決める（待っている間にファイルが変わることがある）
     data = make_tar(root, names)
     if len(data) > MAX_BYTES:
         raise SystemExit(f"ソースが大きすぎます（{len(data) // 1024 // 1024} MB）。大きなファイルを .gitignore に入れてください")
@@ -623,7 +665,10 @@ def cmd_deploy(a) -> int:
     save_state(root, app_id=cfg["app_id"], pending_deployment=dep["deployment_id"])
     if a.no_wait:
         return 0
-    return wait(dep["deployment_id"], on_commit=lambda d: record_commit(root, cfg["app_id"], d))
+    rc = wait(dep["deployment_id"], on_commit=lambda d: record_commit(root, cfg["app_id"], d))
+    if rc == 0:
+        mark_deployed(root, head)
+    return rc
 
 
 def cmd_status(a) -> int:
