@@ -18,6 +18,20 @@
   py -3 kdeploy.py emergency off|status        （管理者）緊急モードを終える／状態と、まだ GitHub に戻していない版を見る
   py -3 kdeploy.py bcp-replay [--name app-xxx] [--merge]   （管理者）緊急モードで出した版を bcp/日付 ブランチに記録し、PR を作る
   py -3 kdeploy.py approve-secret --name app-xxx --secret <Secret 名> --reason "…" [--revoke]   （管理者）アプリが新しく使う Secret を承認する
+  py -3 kdeploy.py data [--dir .]              データの置き場所の宣言（app.json の data）と、コードから見つけた使用箇所・指摘を表示
+  py -3 kdeploy.py data --store firestore|supabase|none [--note "根拠"] [--dir .]   宣言を app.json に書く
+  py -3 kdeploy.py approve-supabase --name app-xxx --condition 1|2|3 --reason "…"   （管理者）データを Supabase に置くことを承認する
+  py -3 kdeploy.py approve-supabase --name app-xxx --type sync|migrating --reason "…" [--days 180]   （管理者）同期ジョブ／移行中の承認
+  py -3 kdeploy.py approve-supabase --name app-xxx --revoke                          （管理者）承認を取り消す
+  py -3 kdeploy.py supabase-project [--ref <プロジェクトの ref> --name "呼び名"] [--remove]   （管理者）つなげる Supabase のプロジェクトの一覧・登録・取り外し
+
+データの置き場所（2026-11-25／基準の変更 2026-11-27）：アプリのデータは、組織のルール「データの置き場所」の条件 1〜3 のどれかに
+当てはまるアプリだけ Supabase、どれにも当てはまらなければ Firestore に置く。app.json の data には実際の置き場所だけを書く
+（条件の番号は書かない）。Supabase に置けるのは、管理者が承認したアプリだけ（approve-supabase。承認は受付の台帳にあり、
+自分で書いた宣言だけでは通らない）。Firestore のアプリは Supabase に直接つながない（マスタは、管理者の同期ジョブが Firestore に
+写した写しを読む）。つなげる Supabase のプロジェクトは、管理者が登録したものだけ（supabase-project）。
+受付は、宣言とコードの整合・承認・つなぎ先・強い鍵の置き方を検査する（DB1〜DB4）。
+検出の中身は data_store.py（kdeploy.py と同じフォルダ。正本は受付の checker/）。
 
 Secret の承認（2026-11-10）：app.json の secrets に書いた Secret のうち、そのアプリがまだ読めないものは、管理者の承認が無いと受付が 400 で止める
 （受付を使える人が、ほかのアプリの Secret を自分のアプリに割り当てて読むのを防ぐ）。既に読める Secret はそのまま通る。
@@ -447,6 +461,9 @@ def cmd_init(a) -> int:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"名前 {a.name} を予約しました（{'以前から予約済み' if r.get('already') else '新規'}）。設定：{p}")
+    if "data" not in cfg:
+        print("データの置き場所（Firestore／Supabase／DB を使わない）の宣言がまだありません。コードを読んで、組織のルール「データの置き場所」の条件 1〜3 を確かめ、"
+              "kdeploy data --store … で app.json に書いてください（init は既定の値を入れません）")
     return 0
 
 
@@ -646,6 +663,10 @@ def cmd_deploy(a) -> int:
     data = make_tar(root, names)
     if len(data) > MAX_BYTES:
         raise SystemExit(f"ソースが大きすぎます（{len(data) // 1024 // 1024} MB）。大きなファイルを .gitignore に入れてください")
+    notes = data_notes(root, names)
+    if notes:   # 予告だけ（止めるか、猶予の間は注意にするかは受付が決める）
+        print("データの置き場所（Firestore／Supabase）について、受付の検査で次の指摘が出る見込みです（kdeploy data で確かめられます）：")
+        _print_data_notes(notes)
     print(f"{cfg['app_id']} を送ります（{len(names)} ファイル・{len(data) // 1024} KB・先：{cfg.get('target')}・"
           f"もとにした版：{base[:7] or '記録なし'}{'・上書きを指定' if a.overwrite else ''}）")
     up = api("POST", "/v1/uploads")
@@ -669,6 +690,98 @@ def cmd_deploy(a) -> int:
     if rc == 0:
         mark_deployed(root, head)
     return rc
+
+
+# ------------------------------------------------------------------ データの置き場所（Firestore／Supabase）の宣言
+def _data_module():
+    """検出の中身（data_store.py）。配布したプラグインでは kdeploy.py と同じフォルダ、受付のリポジトリでは checker/ にある。
+    無いとき（古い配り方）は None（宣言の確認を飛ばすだけで、送るのは止めない）"""
+    here = Path(__file__).resolve().parent
+    for d in (here, here.parent / "checker"):
+        if (d / "data_store.py").is_file():
+            if str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+            try:
+                import data_store
+                return data_store
+            except ImportError:
+                return None
+    return None
+
+
+def data_notes(root: Path, names: list[str]) -> list[dict]:
+    """送る前の予告：受付の検査（DB1〜DB4）で出る見込みの指摘。確かめられないときは空（受付が検査する）"""
+    ds = _data_module()
+    if ds is None:
+        return []
+    try:
+        return [f for f in ds.findings(root, names) if str(f.get("id", "")).startswith("DB")]
+    except Exception:  # noqa: BLE001  予告なので、失敗しても送るのは止めない
+        return []
+
+
+def _print_data_notes(notes: list[dict]) -> None:
+    for f in notes:
+        loc = f"{f.get('path', '')}{':' + str(f['line']) if f.get('line') else ''}"
+        print(f"  [{f.get('id')}] {loc}　{f.get('title')}\n      → {f.get('fix')}")
+
+
+def cmd_data(a) -> int:
+    """データの置き場所の宣言を見る／書く。どちらに置くべきかはコードを読んで確かめる（このコマンドは決めない）"""
+    root = Path(a.dir).resolve()
+    cfgp = root / ".kusakabe" / "app.json"
+    if not cfgp.exists():
+        raise SystemExit(".kusakabe/app.json がありません。先に init で名前を予約してください")
+    ds = _data_module()
+    if ds is None:
+        raise SystemExit("data_store.py が見つかりません（kdeploy.py と同じフォルダに置きます。プラグインを更新してください）")
+    cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+    if a.store:
+        data = {"store": a.store}
+        if a.note.strip():
+            data["note"] = " ".join(a.note.split())
+        errs = ds.validate_data(data)
+        if errs:
+            print("書きませんでした：" + "／".join(errs))
+            return 1
+        # auth の次に入れる（無ければ最後）
+        new = {}
+        for k, v in cfg.items():
+            if k != "data":
+                new[k] = v
+            if k == "auth":
+                new["data"] = data
+        new.setdefault("data", data)
+        cfgp.write_text(json.dumps(new, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"app.json に書きました：data = {json.dumps(data, ensure_ascii=False)}")
+    s = ds.summary(root, list_files(root))
+    d = s.get("data")
+    if d is None:
+        print("宣言：なし（app.json に data がありません）")
+    else:
+        label = ds.STORE_LABEL.get(d.get("store") if isinstance(d, dict) else None, "形が正しくない")
+        print(f"宣言：{label}" + (f"　根拠：{d['note']}" if isinstance(d, dict) and d.get("note") else ""))
+    for key, label in (("supabase", "Supabase"), ("firestore", "Firestore")):
+        hits = s.get(key) or []
+        print(f"コードから見つけた {label} の使用：{len(hits)} か所")
+        for h in hits[:12]:
+            print(f"    {h['path']}{':' + str(h['line']) if h['line'] else ''}　{h['kind']}")
+        if len(hits) > 12:
+            print(f"    … ほか {len(hits) - 12} か所")
+    if s.get("projects"):
+        print("つなぎ先の Supabase のプロジェクト：" + "、".join(s["projects"]))
+    notes = s.get("findings") or []
+    if notes:
+        print("受付の検査で出る見込みの指摘：")
+        _print_data_notes(notes)
+    else:
+        print("受付の検査（DB1〜DB4）で出る見込みの指摘はありません")
+    if any(f.get("id") == "DB3" for f in notes):
+        print("※ [DB3] は、管理者の承認（approve-supabase）・つなぎ先の登録（supabase-project）が受付にあれば止まりません"
+              "（このコマンドは受付の台帳を見ません）")
+    print("※ どちらに置くべきか（組織のルール「データの置き場所」の条件 1〜3 に当てはまるか）は、このコマンドでは決まりません。"
+          "コードを読んで確かめ、根拠を利用者に示してから書いてください")
+    return 0
 
 
 def cmd_status(a) -> int:
@@ -820,6 +933,43 @@ def cmd_approve_secret(a) -> int:
     return 0
 
 
+def cmd_approve_supabase(a) -> int:
+    """（管理者だけ）データを Supabase に置く・Supabase につなぐことを承認する／取り消す。
+    --condition は組織のルール「データの置き場所」の条件の番号、--type sync は同期ジョブ、--type migrating は Firestore へ移行中"""
+    if a.revoke:
+        r = api("POST", "/v1/admin/supabase-approvals", {"app_id": a.name, "revoke": True})
+        print(f"Supabase の承認を取り消しました：{r.get('app_id')}（動いている版はそのまま。次のデプロイから検査で止めます）")
+        return 0
+    if bool(a.condition) == bool(a.type):
+        raise SystemExit("--condition（1・2・3 のどれか）か --type（sync・migrating）の、どちらか 1 つを指定してください")
+    body = {"app_id": a.name, "kind": a.type or "condition", "reason": a.reason, "days": a.days}
+    if a.condition:
+        body["condition"] = a.condition
+    r = api("POST", "/v1/admin/supabase-approvals", body)
+    print(f"Supabase を承認しました：{r.get('app_id')}　{r.get('label')}（{r.get('approved_by')}）理由：{r.get('reason')}")
+    return 0
+
+
+def cmd_supabase_project(a) -> int:
+    """（管理者だけ）つなげる Supabase のプロジェクトの一覧・登録・取り外し。アプリのつなぎ先がここに無ければ検査 DB3 で止まる"""
+    if a.ref:
+        r = api("POST", "/v1/admin/supabase-projects", {"ref": a.ref, "name": a.name, "remove": a.remove})
+        print("外しました：" + a.ref if a.remove else "登録しました：" + a.ref)
+    else:
+        if a.remove:
+            raise SystemExit("--remove には --ref が要ります")
+        r = api("GET", "/v1/admin/supabase-projects")
+    rows = r.get("projects") or []
+    print(f"つなげる Supabase のプロジェクト（{len(rows)}／上限 {r.get('max')}）")
+    for x in rows:
+        print(f"  {x.get('ref')}　{x.get('name') or '（呼び名なし）'}　{x.get('by', '')}　{str(x.get('created', ''))[:10]}")
+    if "approvals" in r:
+        print(f"承認のあるアプリ（{len(r['approvals'])}）")
+        for x in r["approvals"]:
+            print(f"  {x.get('app_id')}　{x.get('label')}{'' if x.get('live') else '（期限切れ）'}　理由：{x.get('reason')}")
+    return 0
+
+
 def cmd_except(a) -> int:
     """（管理者だけ）検査の「止める」項目の例外を台帳に登録する（指紋は deploy の結果に表示される）"""
     r = api("POST", "/v1/admin/exceptions", {"app_id": a.name, "fingerprint": a.fingerprint, "reason": a.reason, "days": a.days})
@@ -936,6 +1086,24 @@ def main() -> int:
     p.add_argument("--secret", required=True, help="Secret Manager の Secret の名前")
     p.add_argument("--reason", default="", help="なぜこのアプリがこの Secret を使うか（承認するときは必須）")
     p.add_argument("--revoke", action="store_true", help="承認を取り消し、読み取りの権限も外す")
+    p = sub.add_parser("approve-supabase", help="（管理者）データを Supabase に置く・Supabase につなぐことを承認する")
+    p.add_argument("--name", required=True)
+    p.add_argument("--condition", type=int, choices=[1, 2, 3], default=0,
+                   help="当てはまる条件の番号（組織のルール「データの置き場所」の条件 1〜3）")
+    p.add_argument("--type", default="", choices=["", "sync", "migrating"],
+                   help="sync＝マスタを Firestore に写す同期ジョブ／migrating＝Firestore へ移行中（期限つき）")
+    p.add_argument("--reason", default="", help="なぜ Supabase に置く・つなぐのか（承認するときは必須）")
+    p.add_argument("--days", type=int, default=180, help="移行中（--type migrating）の承認の期限（日。最大 365）")
+    p.add_argument("--revoke", action="store_true", help="承認を取り消す")
+    p = sub.add_parser("supabase-project", help="（管理者）つなげる Supabase のプロジェクトの一覧・登録・取り外し")
+    p.add_argument("--ref", default="", help="プロジェクトの ref（https://<ref>.supabase.co の <ref>）。省略すると一覧")
+    p.add_argument("--name", default="", help="呼び名（一覧に出すだけ）")
+    p.add_argument("--remove", action="store_true", help="登録を外す")
+    p = sub.add_parser("data", help="データの置き場所（Firestore／Supabase）の宣言を見る・app.json に書く")
+    p.add_argument("--dir", default=".")
+    p.add_argument("--store", default="", choices=["", "firestore", "supabase", "none"],
+                   help="実際の置き場所（none＝DB を使わない。supabase は管理者の承認が要る）")
+    p.add_argument("--note", default="", help="根拠（どのファイルのどの処理か。300 文字まで）")
     p = sub.add_parser("suspend", help="（管理者）乗っ取りの疑いがある人の依頼を即時に止める")
     p.add_argument("--upn", required=True)
     p.add_argument("--reason", default="")
@@ -958,8 +1126,9 @@ def main() -> int:
         return 0
     return {"init": cmd_init, "deploy": cmd_deploy, "preview": cmd_preview,"status": cmd_status, "files": cmd_files, "pull": cmd_pull,
             "merged": cmd_merged, "emergency": cmd_emergency, "bcp-replay": cmd_bcp_replay,
-            "approve-auth": cmd_approve_auth, "approve-cpu": cmd_approve_cpu, "approve-secret": cmd_approve_secret, "except": cmd_except, "suspend": cmd_suspend, "unsuspend": cmd_suspend,
-            "suspensions": cmd_suspend, "rebuild": cmd_rebuild}[a.cmd](a)
+            "approve-auth": cmd_approve_auth, "approve-cpu": cmd_approve_cpu, "approve-secret": cmd_approve_secret, "approve-supabase": cmd_approve_supabase,
+            "supabase-project": cmd_supabase_project, "except": cmd_except, "suspend": cmd_suspend, "unsuspend": cmd_suspend,
+            "suspensions": cmd_suspend, "rebuild": cmd_rebuild, "data": cmd_data}[a.cmd](a)
 
 
 if __name__ == "__main__":
