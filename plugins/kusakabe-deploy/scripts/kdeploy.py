@@ -25,12 +25,11 @@
   py -3 kdeploy.py approve-supabase --name app-xxx --revoke                          （管理者）承認を取り消す
   py -3 kdeploy.py supabase-project [--ref <プロジェクトの ref> --name "呼び名"] [--remove]   （管理者）つなげる Supabase のプロジェクトの一覧・登録・取り外し
 
-データの置き場所（2026-11-25／基準の変更 2026-11-27）：アプリのデータは、組織のルール「データの置き場所」の条件 1〜3 のどれかに
-当てはまるアプリだけ Supabase、どれにも当てはまらなければ Firestore に置く。app.json の data には実際の置き場所だけを書く
-（条件の番号は書かない）。Supabase に置けるのは、管理者が承認したアプリだけ（approve-supabase。承認は受付の台帳にあり、
-自分で書いた宣言だけでは通らない）。Firestore のアプリは Supabase に直接つながない（マスタは、管理者の同期ジョブが Firestore に
-写した写しを読む）。つなげる Supabase のプロジェクトは、管理者が登録したものだけ（supabase-project）。
-受付は、宣言とコードの整合・承認・つなぎ先・強い鍵の置き方を検査する（DB1〜DB4）。
+データの置き場所（2026-11-25／基準の変更 2026-11-27・28）：ほとんどのアプリのデータは Firestore に置く。Firestore のアプリは、
+宣言（app.json の data）も確認も要らない（宣言が無ければ Firestore として扱い、deploy でも何も表示しない）。Supabase に置けるのは、
+管理者が受付に登録したアプリだけ（approve-supabase。自分で書いた宣言だけでは通らない）。登録の無いアプリが Supabase を
+使おうとしたときだけ、受付が「会社のルールで Firestore に置く」という案内を出す。つなげる Supabase のプロジェクトは、管理者が
+登録したものだけ（supabase-project）。data は、置き場所を確かめたいとき・宣言を書きたいときだけ使う（利用者に促さない）。
 検出の中身は data_store.py（kdeploy.py と同じフォルダ。正本は受付の checker/）。
 
 Secret の承認（2026-11-10）：app.json の secrets に書いた Secret のうち、そのアプリがまだ読めないものは、管理者の承認が無いと受付が 400 で止める
@@ -461,9 +460,6 @@ def cmd_init(a) -> int:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"名前 {a.name} を予約しました（{'以前から予約済み' if r.get('already') else '新規'}）。設定：{p}")
-    if "data" not in cfg:
-        print("データの置き場所（Firestore／Supabase／DB を使わない）の宣言がまだありません。コードを読んで、組織のルール「データの置き場所」の条件 1〜3 を確かめ、"
-              "kdeploy data --store … で app.json に書いてください（init は既定の値を入れません）")
     return 0
 
 
@@ -663,10 +659,6 @@ def cmd_deploy(a) -> int:
     data = make_tar(root, names)
     if len(data) > MAX_BYTES:
         raise SystemExit(f"ソースが大きすぎます（{len(data) // 1024 // 1024} MB）。大きなファイルを .gitignore に入れてください")
-    notes = data_notes(root, names)
-    if notes:   # 予告だけ（止めるか、猶予の間は注意にするかは受付が決める）
-        print("データの置き場所（Firestore／Supabase）について、受付の検査で次の指摘が出る見込みです（kdeploy data で確かめられます）：")
-        _print_data_notes(notes)
     print(f"{cfg['app_id']} を送ります（{len(names)} ファイル・{len(data) // 1024} KB・先：{cfg.get('target')}・"
           f"もとにした版：{base[:7] or '記録なし'}{'・上書きを指定' if a.overwrite else ''}）")
     up = api("POST", "/v1/uploads")
@@ -710,7 +702,9 @@ def _data_module():
 
 
 def data_notes(root: Path, names: list[str]) -> list[dict]:
-    """送る前の予告：受付の検査（DB1〜DB4）で出る見込みの指摘。確かめられないときは空（受付が検査する）"""
+    """受付の検査（DB1〜DB4）で出る見込みの指摘（kdeploy data が表示する）。確かめられないときは空。
+    deploy の前には表示しない（2026-11-28：Firestore のアプリでは置き場所について何も表示しない。PC 側は受付の台帳を
+    見ないので、登録済みの Supabase のアプリにも案内が出てしまうため）"""
     ds = _data_module()
     if ds is None:
         return []
@@ -757,7 +751,7 @@ def cmd_data(a) -> int:
     s = ds.summary(root, list_files(root))
     d = s.get("data")
     if d is None:
-        print("宣言：なし（app.json に data がありません）")
+        print("宣言：なし（Firestore として扱います。Firestore のアプリは宣言を書かなくてかまいません）")
     else:
         label = ds.STORE_LABEL.get(d.get("store") if isinstance(d, dict) else None, "形が正しくない")
         print(f"宣言：{label}" + (f"　根拠：{d['note']}" if isinstance(d, dict) and d.get("note") else ""))
@@ -776,11 +770,9 @@ def cmd_data(a) -> int:
         _print_data_notes(notes)
     else:
         print("受付の検査（DB1〜DB4）で出る見込みの指摘はありません")
-    if any(f.get("id") == "DB3" for f in notes):
-        print("※ [DB3] は、管理者の承認（approve-supabase）・つなぎ先の登録（supabase-project）が受付にあれば止まりません"
-              "（このコマンドは受付の台帳を見ません）")
-    print("※ どちらに置くべきか（組織のルール「データの置き場所」の条件 1〜3 に当てはまるか）は、このコマンドでは決まりません。"
-          "コードを読んで確かめ、根拠を利用者に示してから書いてください")
+    if any(f.get("id") in ("DB2", "DB3") for f in notes):
+        print("※ このコマンドは受付の台帳を見ません。管理者が登録したアプリ（approve-supabase）・つなぎ先（supabase-project）なら、"
+              "受付は止めません")
     return 0
 
 
@@ -1099,7 +1091,7 @@ def main() -> int:
     p.add_argument("--ref", default="", help="プロジェクトの ref（https://<ref>.supabase.co の <ref>）。省略すると一覧")
     p.add_argument("--name", default="", help="呼び名（一覧に出すだけ）")
     p.add_argument("--remove", action="store_true", help="登録を外す")
-    p = sub.add_parser("data", help="データの置き場所（Firestore／Supabase）の宣言を見る・app.json に書く")
+    p = sub.add_parser("data", help="データの置き場所（Firestore／Supabase）の使用箇所と宣言を見る・app.json に書く（Firestore のアプリは不要）")
     p.add_argument("--dir", default=".")
     p.add_argument("--store", default="", choices=["", "firestore", "supabase", "none"],
                    help="実際の置き場所（none＝DB を使わない。supabase は管理者の承認が要る）")

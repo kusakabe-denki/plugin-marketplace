@@ -1,23 +1,23 @@
-"""データの置き場所（Firestore／Supabase）の検査（標準ライブラリだけ・通信なし。2026-11-25／基準の変更 2026-11-27）
+"""データの置き場所（Firestore／Supabase）の検査（標準ライブラリだけ・通信なし。2026-11-25／基準の変更 2026-11-27・28）
 
   py -3 checker/data_store.py <プロジェクトのフォルダ>     見つけた使用箇所と指摘を表示する（手元の確認用）
 
-検査用イメージ（run_checks.py）と PC 側（kdeploy.py の data・deploy）の両方がこのファイルを使う（正本は checker/ の 1 つだけ）。
+検査用イメージ（run_checks.py）と PC 側（kdeploy.py の data）の両方がこのファイルを使う（正本は checker/ の 1 つだけ）。
 このファイルは全社プラグインとして公開の配布元にも置くので、社内のシステムの名前を書かない。
-基準の正本は、組織のルール「データの置き場所」：条件 1〜3 のどれかに当てはまるアプリだけ Supabase、どれにも当てはまらなければ
-Firestore。Supabase に置けるのは、管理者が承認したアプリだけ（承認は受付の台帳にある。自分で書いた宣言だけでは通らない）。
-Firestore のアプリは Supabase に直接つながない（接続情報も持たない。マスタは、管理者の同期ジョブが Firestore に写した写しを読む）。
-ここで出すのは「宣言（.kusakabe/app.json の data）」と「コード」から分かる事実だけ。承認・登録と照らし合わせるのは受付（logic.data_policy）。
+会社のルール：ほとんどのアプリのデータは Firestore に置く。Supabase に置けるのは、管理者が受付に登録したアプリだけ。
+Firestore のアプリは、宣言（.kusakabe/app.json の data）も確認も要らない。**宣言が無いアプリは Firestore として扱い、何も出さない**
+（2026-11-28 利用者の指示）。出すのは、Supabase を使おうとしているとき（Supabase につなぐコード・接続情報がある／supabase と
+宣言している）だけで、文面は会社のルールの案内だけにする（条件の表・判定の根拠は付けない）。
+登録（承認）があるかどうかは受付が台帳で確かめる（logic.data_policy）。ここで出すのは、コードと宣言から分かる事実だけ。
 
-  DB1 宣言が無い・形が正しくない
-  DB2 宣言とコードの食い違い（firestore と宣言したのに Supabase につなぐコード・接続情報がある／その逆／none なのに使っている／
-      両方を使っている）
-  DB3 Supabase に置くには管理者の承認が要る（db-supabase-needs-approval）／つなぎ先のプロジェクトが管理者の登録したもの以外
-      （db-supabase-project）。どちらも、承認・登録があれば受付が外す
+  DB1 宣言の形が正しくない（宣言が無いのは誤りではない）
+  DB2 登録の無いアプリが Supabase を使っている（db-mismatch。宣言が firestore・none・無し）／Firestore と Supabase の両方を
+      使っている（db-both）／supabase と宣言しているのに Firestore を使うコードがある
+  DB3 supabase と宣言している（db-supabase-needs-approval）／つなぎ先のプロジェクト（db-supabase-project）。
+      どちらも、承認・登録があれば受付が外す
   DB4 Supabase の強い鍵（secret／service_role）・DB の接続文字列の置き方（コード・画面側のファイル・平文の環境変数に置かない。
-      Secret Manager から渡す）／secret・service_role キーをアプリの接続に使っている（db-secret-key-connection。
-      新しく作る接続は、アプリ・ジョブごとの DB ロールでつなぐ）
-  C   宣言した置き場所を使うコードが見つからない／つなぎ先のプロジェクトをコードから確かめられない（注意だけ）
+      Secret Manager から渡す）／secret・service_role キーをアプリの接続に使っている（db-secret-key-connection）
+  C   つなぎ先のプロジェクトをコードから確かめられない（注意だけ）
 止めるかどうかは受付が決める。秘密の値は結果に入れない。
 """
 from __future__ import annotations
@@ -38,9 +38,11 @@ OUT_NAME = "kusakabe-check.json"
 
 # ------------------------------------------------------------------ 宣言（app.json の data）
 STORE_LABEL = {"firestore": "Firestore", "supabase": "Supabase", "none": "DB を使わない"}
-RULE_NAME = "組織のルール「データの置き場所」"
-DECLARE_HINT = ('.kusakabe/app.json に "data": {"store": "firestore"}（Firestore）・{"store": "supabase"}（Supabase。'
-                '管理者の承認が要る）・{"store": "none"}（DB を使わない）のどれかを書く。kdeploy data で書ける')
+DECLARE_HINT = ('data は書かなくてよい（書かなければ Firestore として扱う）。書くときは {"store": "firestore"}・'
+                '{"store": "supabase"}（管理者が登録したアプリだけ）・{"store": "none"}（DB を使わない）のどれか')
+# 登録の無いアプリが Supabase を使おうとしたときの案内（会社のルールの案内だけ。条件の表・判定の根拠は付けない）
+RULE_FIRESTORE = "会社のルールで、このアプリのデータは Firestore に置きます"
+RULE_ASK = "Supabase に置けるのは、管理者が登録したアプリだけです。必要なときは管理者に相談してください"
 CONDITIONS_GONE = ("data.conditions（条件の番号）は廃止しました。消してください"
                    "（どの条件に当たるかは、管理者の承認として受付の台帳に持ちます）")
 
@@ -390,7 +392,8 @@ def load_app(root: Path) -> dict | None:
 
 def findings(root: Path, names: list[str] | None = None, skip: set | None = None) -> list[dict]:
     """DB1〜DB4 と注意（C）。app.json を読めないときは何も出さない（受付が別に 400 で止める）。
-    DB3 は「承認・登録があれば受付が外す」事実として出す（このファイルは台帳を見ない）"""
+    宣言が無いアプリは Firestore として扱う。Supabase を使っていなければ（強い鍵の直書きを除いて）何も出さない。
+    DB2・DB3 は「承認・登録があれば受付が外す」事実として出す（このファイルは台帳を見ない）"""
     root = Path(root)
     app = load_app(root)
     if app is None:
@@ -404,49 +407,32 @@ def findings(root: Path, names: list[str] | None = None, skip: set | None = None
     out: list[dict] = []
     data = app.get("data")
     errs = validate_data(data)
-    store = data.get("store") if isinstance(data, dict) and not errs else None
+    store = data.get("store") if isinstance(data, dict) and not errs else None   # None＝宣言なし（Firestore として扱う）
 
-    if data is None:
-        seen = "・".join(x for x, hits in (("Supabase", sb), ("Firestore", fs)) if hits) or "なし"
-        out.append(_f("DB1", "db-undeclared", "高", APP_JSON, 0,
-                      "データの置き場所（Firestore／Supabase）の宣言が app.json に無い",
-                      f"コードを読んで{RULE_NAME}の条件 1〜3 を確かめ、{DECLARE_HINT}（コードから見つかった使用：{seen}）", "data"))
-    elif errs:
+    if errs:
         out.append(_f("DB1", "db-declaration-invalid", "高", APP_JSON, 0,
                       "データの置き場所の宣言（app.json の data）の形が正しくない：" + "／".join(errs)[:300], DECLARE_HINT, "data"))
 
-    # DB2：宣言とコードの食い違い（宣言が無いときは DB1 だけにする。両方を使っているのは宣言に関係なく出す）
-    no_direct = ("Firestore のアプリは Supabase に直接つながない（接続情報も持たない）。マスタが要るときは、管理者の同期ジョブが "
-                 f"Firestore に写した写しを読む（自分で写さない・写しを書き換えない）。{RULE_NAME}の条件 1〜3 に当てはまると考えるなら、"
-                 "管理者に相談する")
+    # DB2：Supabase を使っている（宣言が firestore・none・無し）／両方を使っている／supabase と宣言して Firestore を使っている
     if sb and fs:
         out.append(_f("DB2", "db-both", "高", fs[0]["path"], fs[0]["line"],
-                      f"1 つのアプリで Supabase と Firestore の両方を使っている（Supabase：{_where(sb, 2)}／Firestore：{_where(fs, 2)}）",
-                      "1 つのアプリのデータを Firestore と Supabase の両方に分けて置かない。" + no_direct
-                      + "。移行中のアプリ・同期ジョブは、管理者が承認を登録する", "both"))
-    elif store == "firestore" and sb:
+                      "会社のルールで、1 つのアプリのデータを Firestore と Supabase の両方には置けません"
+                      f"（Supabase：{_where(sb, 2)}／Firestore：{_where(fs, 2)}）",
+                      "登録の無いアプリは Firestore だけを使います。" + RULE_ASK, "both"))
+    elif sb and store != "supabase":
         out.append(_f("DB2", "db-mismatch", "高", sb[0]["path"], sb[0]["line"],
-                      f"firestore と宣言しているが、Supabase につなぐコード・接続情報がある（{_where(sb)}）", no_direct, "firestore/supabase"))
-    elif store == "supabase" and fs:
+                      f"{RULE_FIRESTORE}（Supabase につなぐコード・接続情報があります：{_where(sb)}）", RULE_ASK,
+                      ("none" if store == "none" else "firestore") + "/supabase"))
+    elif fs and store == "supabase":
         out.append(_f("DB2", "db-mismatch", "高", fs[0]["path"], fs[0]["line"],
                       f"supabase と宣言しているが、Firestore を使うコードがある（{_where(fs)}）",
-                      "app.json の data を、実際に使っている置き場所に合わせる（または、コードを宣言に合わせる）", "supabase/firestore"))
-    elif store == "none" and (sb or fs):
-        hits, label = (sb, "Supabase") if sb else (fs, "Firestore")
-        out.append(_f("DB2", "db-mismatch", "高", hits[0]["path"], hits[0]["line"],
-                      f"DB を使わない（none）と宣言しているが、{label} を使うコードがある（{_where(hits)}）",
-                      "app.json の data を、実際に使っている置き場所に合わせる", f"none/{label.lower()}"))
-    elif store in ("firestore", "supabase") and not (sb if store == "supabase" else fs):
-        out.append(_f("C", "db-declared-unused", "低", APP_JSON, 0,
-                      f"{STORE_LABEL[store]} と宣言しているが、使っているコードが見つからない（検査が見落とす書き方のこともある）",
-                      "DB を使わないアプリなら data.store を none にする。使っているなら対応は不要", store))
+                      "app.json の data を、実際に使っている置き場所に合わせる", "supabase/firestore"))
 
-    # DB3：Supabase に置くには管理者の承認が要る／つなぎ先は管理者が登録したプロジェクトだけ（どちらも、あれば受付が外す）
+    # DB3：supabase の宣言／つなぎ先のプロジェクト（どちらも、承認・登録があれば受付が外す）
     if store == "supabase":
         out.append(_f("DB3", "db-supabase-needs-approval", "高", APP_JSON, 0,
-                      "supabase と宣言している（Supabase に置けるのは、管理者が承認したアプリだけ）",
-                      f"{RULE_NAME}の条件 1〜3 のどれにも当てはまらなければ Firestore に置く。当てはまるなら、根拠を添えて管理者に承認を頼む"
-                      "（管理者が kdeploy approve-supabase で登録する。承認済みなら受付は止めない）", "supabase"))
+                      "会社のルールで、Supabase に置けるのは管理者が登録したアプリだけです（app.json の data が supabase）",
+                      "登録の無いアプリのデータは Firestore に置きます。必要なときは管理者に相談してください", "supabase"))
     for ref in sorted(projects):
         h = projects[ref]
         out.append(_f("DB3", "db-supabase-project", "高", h["path"], h["line"],
