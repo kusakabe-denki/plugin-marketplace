@@ -23,8 +23,8 @@ description: 社内の Web アプリ（Cloud Run）を「デプロイ受付」�
    2. Microsoft 365 サインインのアプリは、手元ではサインインできないので**仮ログイン**を用意する：`APP_ENV == "local"` **かつ** `K_SERVICE` が無い（Cloud Run の外）ときだけ `DEV_LOGIN_EMAIL` の人として扱う（下の「仮ログインの書き方」）。画面の上に「手元の確認用」と分かる帯を出す。`APP_ENV=local`・`DEV_LOGIN_EMAIL` などは `preview.env` にだけ書く（`env` や Dockerfile に書くと受付が K4 で止める）。`preview.env` に秘密の名前（KEY・TOKEN など）は書けない（app.json は GitHub に記録される）
    3. データは本番に書き込まない。Firestore などは手元用の見本データ（メモリー上・JSON ファイル）に切り替えるか、読むだけにする
    4. `kdeploy preview --dir <プロジェクト>` を**バックグラウンドで**実行し（Bash の run_in_background）、表示された URL（`http://localhost:<ポート>/…`）をアプリ内のブラウザ（`mcp__Claude_Browser__navigate`）で開いて、変えた画面を確かめ、スクリーンショットを利用者に見せる。ブラウザのツールが無い環境では、URL を利用者に伝えて自分のブラウザで開いてもらう
-   5. 利用者に「この画面で送ってよいか」を確かめる（wrap_up の質問とボタン）。直してほしい点があれば直して `kdeploy preview --stop` → もう一度起動して見てもらう。Claude が自分で見ただけで OK にしない
-   6. 利用者の OK を受けたら `kdeploy preview --ok --dir <プロジェクト>` → `kdeploy preview --stop --dir <プロジェクト>`。OK の後にファイルを変えたら確かめ直し（deploy が終了コード 4 で止める）
+   5. 利用者に確かめてもらう。**チャットのボタンで受け取り、ターミナルでの実行を利用者に頼まない**。wrap_up の `ask` を 2 行にする：1 行目は「画面を確認しましたか？」、2 行目は画面の URL（`http://localhost:<ポート>/…`。前の文章にあっても、探さずに開けるようここにもう一度書く）。`actions` はボタン 1 つ（`label` は「確認した」）だけにする。ターミナルのパネル（Desktop の Code タブ以外）では、同じ 2 行を返答の最後に書く。直してほしい点は利用者がチャットに書く。直したら `kdeploy preview --stop` → もう一度起動して、同じ形で見てもらう。Claude が自分で見ただけで OK にしない
+   6. 利用者が「確認した」を押したら（または同じ意味の返事をチャットに書いたら）、Claude がそのまま `kdeploy preview --ok --dir <プロジェクト>` → `kdeploy preview --stop --dir <プロジェクト>` → 手順 6 の `kdeploy deploy` まで進める（利用者に実行を頼まない）。OK の後にファイルを変えたら確かめ直し（deploy が終了コード 4 で止める）
    - 画面に関係しない変更だけ（README・設定の値・サーバー側のログの文言など）のときは、利用者に確かめた上で `kdeploy deploy --skip-preview "<理由>"`。理由は GitHub の記録に残る。画面のない内部 API（`auth: iam`）は確認不要
 6. **送る**：`kdeploy deploy --dir <プロジェクト>`。結果が出るまで 1〜5 分待つ
    - 終了コード 4「画面の確認が済んでいません／確かめた後にファイルが変わっています」：手順 5 に戻る
