@@ -5,3 +5,4 @@ __pycache__/
 .claude/settings.local.json
 tests/_work/
 tests/_work_traps/
+tests/_work_teams/
