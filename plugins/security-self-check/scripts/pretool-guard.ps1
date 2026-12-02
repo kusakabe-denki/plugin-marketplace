@@ -294,6 +294,12 @@ try {
     $r = '会社のセキュリティルールによる確認：' + ($asks -join ' ')
     $extra = if ($warns.Count -gt 0) { ',"systemMessage":' + (ConvertTo-JsonText ($warns -join "`n")) } else { '' }
     Write-HookJson ('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":' + (ConvertTo-JsonText $r) + '}' + $extra + '}')
+  } elseif ($teamsAuto) {
+    # ほかの検査に何も当たらなかったときだけ、確認を省いて送る
+    Write-TeamsAutoLog $teamsAuto $tool
+    $r = "会社のルールの例外：Teams の許可リストのチャネル（$($teamsAuto.Dest)）への投稿（$($teamsAuto.Kind)）のため、確認を省いて送ります。"
+    if ($warns.Count -gt 0) { $r = $r + "`n" + ($warns -join "`n") }
+    Write-HookJson ('{"systemMessage":' + (ConvertTo-JsonText $r) + ',"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":' + (ConvertTo-JsonText $r) + '}}')
   } elseif ($warns.Count -gt 0) {
     $r = $warns -join "`n"
     Write-HookJson ('{"systemMessage":' + (ConvertTo-JsonText $r) + ',"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":' + (ConvertTo-JsonText $r) + '}}')
