@@ -1,4 +1,4 @@
-# H3 の例外：Teams のチャネルへの投稿で、確認を省いてよいかを判定する（pretool-guard.ps1 から . で読み込む）
+﻿# H3 の例外：Teams のチャネルへの投稿で、確認を省いてよいかを判定する（pretool-guard.ps1 から . で読み込む）
 # 2026-12-03 管理者決定（Teams 投稿の確認省略の申請の検討 R1〜R12）。次をすべて満たすときだけ確認を省く
 #   1. 宛先が、組織設定の許可リスト（KUSAKABE_GUARD_TEAMS_ALLOW）のチャネルで、その行の users に利用者が入っている
 #   2. 本文がテキストで、メンションが無く、決まった表記（marker。既定「〔Claude から送信〕」）が先頭か末尾にある
@@ -23,7 +23,7 @@ function Get-TeamsSerializer {
 }
 
 function Get-TeamsItem($d, [string]$key) {
-  if ($d -is [System.Collections.IDictionary] -and $d.Contains($key)) { return $d[$key] }
+  if ($d -is [System.Collections.Generic.IDictionary[string, object]] -and $d.ContainsKey($key)) { return $d[$key] }
   return $null
 }
 
