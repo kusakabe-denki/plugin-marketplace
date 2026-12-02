@@ -155,7 +155,7 @@ function Test-TeamsAutoPost([string]$raw, [string]$cwd) {
           $t = Get-TeamsTaint ([string](Get-TeamsItem $it 'name')) (Get-TeamsItem $it 'input') $cwd
           if ($t) { $sr.Close(); return (& $ng "この会話で外部の内容を読んでいます（$t）") }
         }
-      } elseif ($line.Contains('"type":"user"') -and -not $line.Contains('"tool_result"')) {
+      } elseif ([regex]::IsMatch($line, '"type"\s*:\s*"user"') -and -not $line.Contains('"tool_result"')) {
         $o = $jss.DeserializeObject($line)
         if ((Get-TeamsItem $o 'isMeta') -eq $true -or (Get-TeamsItem $o 'isSidechain') -eq $true) { continue }
         $content = Get-TeamsItem (Get-TeamsItem $o 'message') 'content'
