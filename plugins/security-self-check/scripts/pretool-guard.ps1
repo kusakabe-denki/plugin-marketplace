@@ -92,12 +92,24 @@ try {
 
   # ---- H3 外部への送信（コネクタの送信系ツール） ----
   $m3 = Get-GuardMode 'H3'
+  $teamsAuto = $null
   if ($m3 -ne 'off' -and $tool.StartsWith('mcp__') -and [regex]::IsMatch($tool, 'send|share|forward|reply|post|create_event|update_event|invite', 'IgnoreCase')) {
     $short = $tool.Substring($tool.LastIndexOf('__') + 2)
-    $subject = Get-JsonString $raw 'subject'
-    $detail = if ($subject) { "（件名：$subject）" } else { '' }
-    Write-GuardLog 'tool-guard' "H3-$m3" "$tool"
-    Add-Result $m3 "外部への送信です（$short）$detail。宛先・内容・添付を確認してから許可してください。"
+    # 例外：許可リストの Teams チャネルへの、定型か本人が書いた本文そのままの投稿（teams-allow.ps1）
+    $teamsWhy = ''
+    if ($m3 -eq 'ask' -and $short -eq 'teams_send_channel_message' -and [Environment]::GetEnvironmentVariable('KUSAKABE_GUARD_TEAMS_ALLOW')) {
+      try {
+        . ([IO.Path]::Combine($PSScriptRoot, 'teams-allow.ps1'))
+        $ta = Test-TeamsAutoPost $raw $cwd
+        if ($ta.Ok) { $teamsAuto = $ta } else { $teamsWhy = "（確認を省けない理由：$($ta.Reason)）" }
+      } catch { $teamsWhy = '（確認を省けない理由：判定でエラーが出ました）' }
+    }
+    if (-not $teamsAuto) {
+      $subject = Get-JsonString $raw 'subject'
+      $detail = if ($subject) { "（件名：$subject）" } else { '' }
+      Write-GuardLog 'tool-guard' "H3-$m3" "$tool"
+      Add-Result $m3 "外部への送信です（$short）$detail。宛先・内容・添付を確認してから許可してください。$teamsWhy"
+    }
   }
 
   # ---- H11 設定・フック・MCP 定義の書き換え ----
