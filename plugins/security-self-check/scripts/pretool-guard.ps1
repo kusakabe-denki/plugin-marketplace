@@ -1,7 +1,9 @@
 ﻿# ツール実行前の検査（PreToolUse）。1回の起動で次をまとめて判定する
 #   H2  認証情報・社外秘フォルダへのアクセス（block＝止める／warn＝通して注意）
 #   H3  メール送信・Teams 投稿・ファイル共有などの外部への送信（ask＝確認を求める）
-#       例外：許可リスト（KUSAKABE_GUARD_TEAMS_ALLOW）の Teams チャネルへの、定型か本人が書いた本文そのままの投稿は確認を省く（teams-allow.ps1）
+#       Teams のチャネル・チャットへの投稿は KUSAKABE_GUARD_H3_TEAMS=off で確認しない（記録だけ残す。2026-12-23 管理者決定）
+#       SharePoint の検索・ファイルの作成と変更は対象外。共有・権限・リンク・削除は確認する
+#       KUSAKABE_GUARD_H3_TEAMS が無いときの例外：許可リスト（KUSAKABE_GUARD_TEAMS_ALLOW）の Teams チャネルへの、定型か本人が書いた本文そのままの投稿は確認を省く（teams-allow.ps1）
 #   H4  Cloud Run への直接デプロイ（warn＝デプロイ受付の利用を促す／block＝止める）
 #   H6  クラウド資源の削除・強制 push など取り返しのつかない操作（ask）
 #   H7  誰でもアクセスできる状態にする公開（ask）
@@ -94,8 +96,16 @@ try {
   # ---- H3 外部への送信（コネクタの送信系ツール） ----
   $m3 = Get-GuardMode 'H3'
   $teamsAuto = $null
-  if ($m3 -ne 'off' -and $tool.StartsWith('mcp__') -and [regex]::IsMatch($tool, 'send|share|forward|reply|post|create_event|update_event|invite', 'IgnoreCase')) {
-    $short = $tool.Substring($tool.LastIndexOf('__') + 2)
+  $short = if ($tool.StartsWith('mcp__')) { $tool.Substring($tool.LastIndexOf('__') + 2) } else { '' }
+  # 「sharepoint」の中の share に当たって、検索やファイルの作成・変更まで確認になっていたので、製品名を除いてから判定する
+  $h3Name = [regex]::Replace($tool, 'sharepoint', '', 'IgnoreCase')
+  $h3Hit = $short -and ([regex]::IsMatch($h3Name, 'send|share|forward|reply|post|create_event|update_event|invite', 'IgnoreCase') -or
+    [regex]::IsMatch($short, '^sharepoint_.*(delete|remove|trash|permission|link)', 'IgnoreCase'))
+  if ($m3 -ne 'off' -and $h3Hit -and (Get-GuardMode 'H3_TEAMS') -eq 'off' -and [regex]::IsMatch($short, '^teams_(send|reply|post)_', 'IgnoreCase')) {
+    # 確認はしない（許可も出さず、自動モードの審査に任せる）。後から追えるように記録だけ残す
+    Write-GuardLog 'tool-guard' 'H3-pass' "$tool"
+    Write-GuardEvent 'H3' 'auto' $tool '確認なしの Teams 投稿'
+  } elseif ($m3 -ne 'off' -and $h3Hit) {
     # 例外：許可リストの Teams チャネルへの、定型か本人が書いた本文そのままの投稿（teams-allow.ps1）
     $teamsWhy = ''
     if ($m3 -eq 'ask' -and $short -eq 'teams_send_channel_message' -and [Environment]::GetEnvironmentVariable('KUSAKABE_GUARD_TEAMS_ALLOW')) {

@@ -53,6 +53,7 @@ def kind(out):
 
 S1 = {}
 S2 = {"KUSAKABE_GUARD_STAGE": "2"}
+S2T = {**S2, "KUSAKABE_GUARD_H3_TEAMS": "off"}  # Teams の投稿は確認しない（2026-12-23 管理者決定）
 P = lambda s: {"hook_event_name": "UserPromptSubmit", "prompt": s}
 T = lambda tool, inp: {"session_id": "t", "cwd": f"C:{B}proj", "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp}
 
@@ -102,6 +103,18 @@ CASES = [
     ("H3 段階2：メール送信は確認", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["c@example.co.jp"], "subject": "見積書の送付", "body": "…"}), S2, "ask"),
     ("H3 段階2：Teams 投稿は確認", "pretool-guard.ps1", T("mcp__m365__teams_send_chat_message", {"chat_id": "x", "message": "…"}), S2, "ask"),
     ("H3 メールの検索は対象外", "pretool-guard.ps1", T("mcp__m365__outlook_email_search", {"query": "見積"}), S2, "none"),
+    ("H3 Teams 確認なし：チャットの投稿", "pretool-guard.ps1", T("mcp__m365__teams_send_chat_message", {"chatId": "x", "body": "…"}), S2T, "none"),
+    ("H3 Teams 確認なし：チャネルの投稿", "pretool-guard.ps1", T("mcp__m365__teams_send_channel_message", {"teamId": "T", "channelId": "c", "body": "…"}), S2T, "none"),
+    ("H3 Teams 確認なしでもメール送信は確認", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["c@example.co.jp"], "subject": "x"}), S2T, "ask"),
+    ("H3 Teams 確認なしでもメールの返信・転送は確認", "pretool-guard.ps1", T("mcp__m365__outlook_forward_mail", {"to": ["c@example.co.jp"]}), S2T, "ask"),
+    ("H3 Teams 確認なしでも予定の作成は確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", {"subject": "x"}), S2T, "ask"),
+    ("H3 SharePoint の検索は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_search", {"query": "見積"}), S2, "none"),
+    ("H3 SharePoint のファイルの作成は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_create_file", {"name": "a.txt"}), S2, "none"),
+    ("H3 SharePoint のファイルの変更は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_update_file", {"id": "a"}), S2, "none"),
+    ("H3 SharePoint の共有は確認", "pretool-guard.ps1", T("mcp__m365__sharepoint_share_file", {"id": "a"}), S2T, "ask"),
+    ("H3 SharePoint の共有リンクは確認", "pretool-guard.ps1", T("mcp__m365__sharepoint_create_link", {"id": "a"}), S2T, "ask"),
+    ("H3 SharePoint のファイルの削除は確認", "pretool-guard.ps1", T("mcp__m365__sharepoint_delete_file", {"id": "a"}), S2T, "ask"),
+    ("H3 Google Drive の共有は確認", "pretool-guard.ps1", T("mcp__drive__share_file", {"fileId": "a"}), S2T, "ask"),
     ("H3 段階1：送信は何もしない", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["c@example.co.jp"], "subject": "x"}), S1, "none"),
     # ---- H4 デプロイ ----
     ("H4 gcloud run deploy は注意", "pretool-guard.ps1", T("Bash", {"command": "gcloud run deploy app-x --source . --region asia-northeast1"}), S2, "warn"),
