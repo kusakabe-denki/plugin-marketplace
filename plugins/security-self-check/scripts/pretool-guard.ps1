@@ -177,6 +177,14 @@ function Test-BucketUpload([string]$command) {
   return [regex]::IsMatch($command, '(?<=\s)-(?:InFile|Body|Form)\b|-Method[ \t:]+["'']?(?:Post|Put|Patch)|\.(?:post|put|patch)\(|\bmethod["'']?\s*[=:]\s*["''](?:POST|PUT|PATCH)|Upload(?:String|File|Data|Values)', 'IgnoreCase')
 }
 
+# 画面のコードの「変数名.key」（押されたキー・オブジェクトの項目）を除く。鍵ファイルと読み違えて止めないため
+# 直後が比較・代入・足し算で、変数名の直前がコードの形（かっこ・&&・||・=>・=・;・行の頭・引用の初めなど）のときだけ除く
+# コマンドの引数（cat や copy の後ろ・行の継続の後ろ・パスの区切りの後ろ）は、記号が続いていても除かない
+function Remove-KeyProperty([string]$s) {
+  $before = '(?:(?:[(\[{;!]|&&|\|\||=>)[ \t\r\n]{0,100}|=[ \t]{1,100}|[\s(=:]["'']|(?<![\w-])(?:if|elif|while|return|and|or|not)[ \t]{1,100}|(?:^|[^/`\r])\r?\n[ \t]{0,100})'
+  return [regex]::Replace($s, '(?<=' + $before + '[A-Za-z_][A-Za-z0-9_]{0,60})\.key(?=[ \t]+(?:[!=]==?|\+?=|\+)[ \t\r\n"''(])', '')
+}
+
 # bash の /c/... や ~ を Windows のパスに直す
 function Resolve-ToolPath([string]$p, [string]$cwd) {
   $p = $p.Trim().Trim('"', "'")
