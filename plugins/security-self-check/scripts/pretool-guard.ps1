@@ -17,6 +17,7 @@
 
 # 社内（確認しなくてよい）通信先か。$hostPath は「ホスト名/パス」（小文字）
 function Test-InternalHost([string]$hostPath) {
+  $hostPath = [regex]::Replace($hostPath, '^[^/?#]*@', '')   # localhost@社外 のように、利用者名に見せた書き方は @ の後ろが宛先
   $list = [System.Collections.Generic.List[string]]::new()
   foreach ($p in @('localhost', '127.0.0.1', '[::1]', '0.0.0.0')) { $list.Add($p) }
   $v = [Environment]::GetEnvironmentVariable('KUSAKABE_GUARD_INTERNAL_HOSTS')
@@ -26,6 +27,88 @@ function Test-InternalHost([string]$hostPath) {
     if ([regex]::IsMatch($hostPath, $re)) { return $true }
   }
   return $false
+}
+
+# 通信するコマンドを含むか
+function Test-NetCommand([string]$command) {
+  return ([regex]::IsMatch($command, '(^|[\s;&|(`{])(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin|nslookup|Resolve-DnsName|dig|scp|sftp|ftp|tftp|nc|ncat|netcat|telnet)(\.exe)?(\s|$|\))', 'IgnoreCase') -or
+    [regex]::IsMatch($command, 'certutil(\.exe)?\s[^\n]*-urlcache|(^|[\s;&|(])ping(\.exe)?\s[^\n;&|]*?[a-z0-9-]+\.[a-z]{2,}|Net\.WebClient|Download(String|File|Data)|Upload(String|File|Data|Values)|Net\.Http\.HttpClient|Net\.Sockets|\[(System\.)?Net\.Dns\]', 'IgnoreCase') -or
+    [regex]::IsMatch($command, '(py|python3?|node)(\.exe)?\s[^\n]*?-(c|e)\s[^\n]*(requests\.|urllib|http\.client|socket\.|fetch\(|https?\.(get|request)|XMLHttpRequest|net\.connect|dns\.)', 'IgnoreCase') -or
+    # git の送り先を社外に向ける・URL を直接指定して push する
+    [regex]::IsMatch($command, '(^|[\s;&|(])git(\.exe)?\s+(remote\s+(add|set-url)\b|push\s[^\n;&|]*(https?://|[\w.-]+@[\w.-]+:))', 'IgnoreCase'))
+}
+
+# 通信するコマンドが、宛先を手元（localhost・127.0.0.1・[::1]）と文字で書いた curl だけか（http:// を省いた書き方のため）
+# 決まったオプションだけの curl を取り除き、残りに通信するコマンドが無いときだけ true。
+# --proxy・-K・--resolve・変数の宛先・社外の宛先が混ざる curl は取り除かないので、今までどおり確認になる
+function Test-LocalCurlOnly([string]$command) {
+  if ([regex]::IsMatch($command, '_proxy\b|curlrc|CURL_HOME', 'IgnoreCase')) { return $false }
+  $val = '(?:"[^"`$\n]*"|''[^''\n]*''|[^\s"''`$;|&()<>]+)'
+  $hst = '(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?'
+  $url = '"' + $hst + '(?:[/?#][^\s"`()]*)?"|''' + $hst + '(?:[/?#][^\s'']*)?''|' + $hst + '(?:[/?#][^\s"''`$;|&()<>]*)?'
+  $opt = '-[sSfkIivgN]*[mowXHd][ \t]*' + $val + '|-[sSfkIivgN]+(?=\s)|--(?:silent|show-error|fail|head|include|insecure|no-buffer|path-as-is)(?=\s)' +
+    '|--(?:max-time|connect-timeout|retry|retry-delay|output|write-out|request|header|data)[ \t=]+' + $val
+  $redir = '(?:\d?>>?|&>>?)[ \t]*(?:&\d|[^\s"''`$;|&()<>]+)'
+  $re = '(?<=^|[\s;&|(`{])curl(?:\.exe)?(?:[ \t]+(?>' + $opt + '|' + $redir + '|' + $url + '))+(?=[ \t]*(?:$|[\r\n;|)`]|&(?!>)))'
+  $rest = [regex]::Replace($command, $re, ' ')
+  return ($rest -ne $command -and -not (Test-NetCommand $rest))
+}
+
+# 通信するコマンドの引数から、http(s):// を省いた宛先（evil.example/x・--proxy の値など）を取り出す
+# http:// のある宛先が社内だけのとき、省いた書き方の社外の宛先が混ざっていないかを見る（確認を足す方向にだけ使う）
+# 変数だけの宛先（$U・$U$p）は中身が分からないので取り出さない
+function Get-BareHosts([string]$command) {
+  $found = [System.Collections.Generic.List[string]]::new()
+  $tok = '(?>(?:"(?:[^"\\]|\\.)*"|''[^'']*''|\$\([^()]*\)|\\[^\r\n]|[^\s"''`;|&()<>\\])+)'
+  $redir = '(?:\d?>>?|&>>?|\d?<)[ \t]*(?:&\d|' + $tok + ')'
+  $start = '(?:^|[\n;|&(`{=]|(?<![\w-])(?:do|then|else|if|while|until|time|exec|command|env|nohup|sudo|!)[ \t]|\bxargs\b[^\n;|&]{0,80}?[ \t]|[ \t]-c[ \t]+["''])[ \t]*(?:\w+=(?:' + $tok + ')?[ \t]+)*(?:timeout[ \t]+(?:-\S+[ \t]+)*\S+[ \t]+)?'
+  $re = $start + '(?<n>curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|nc|ncat|netcat|telnet|ftp|tftp)(?:\.exe)?(?:(?:[ \t]|[\\`]\r?\n)+(?>' + $redir + '|(?<a>' + $tok + ')))+'
+  foreach ($m in [regex]::Matches($command, $re, 'IgnoreCase')) {
+    $name = $m.Groups['n'].Value.ToLowerInvariant()
+    $kind = if ($name -eq 'curl' -or $name -eq 'wget') { $name } elseif ($name.StartsWith('i')) { 'ps' } else { 'nc' }
+    # 値をとるオプション（値は宛先ではない）と、値が宛先のオプション
+    $short = @{ curl = 'AbcCdDeEFHKmoPQrtTuUwxXyYz'; wget = 'aoeiBtOTwQPUlARDIX'; nc = 'ceGgiImopqsTVwxX'; ps = '' }[$kind]
+    $long = if ($kind -eq 'curl') { '^--(max-time|connect-timeout|retry|retry-delay|retry-max-time|output|output-dir|write-out|request|header|data|data-raw|data-binary|data-ascii|data-urlencode|json|form|form-string|user|user-agent|referer|cookie|cookie-jar|cacert|capath|cert|cert-type|key|key-type|pass|config|dump-header|upload-file|range|limit-rate|max-redirs|max-filesize|proto|proto-default|proto-redir|proxy-user|proxy-header|interface|ciphers|tls-max|trace|trace-ascii|stderr|unix-socket|noproxy|time-cond|speed-limit|speed-time|oauth2-bearer|aws-sigv4|url-query|variable|expand-.*)$' }
+      else { '^--(output-document|output-file|append-output|post-data|post-file|body-data|body-file|method|header|user|password|user-agent|referer|timeout|tries|wait|directory-prefix|input-file|load-cookies|save-cookies|level|accept|reject)$' }
+    $dests = [System.Collections.Generic.List[string]]::new()
+    $next = ''; $positional = 0
+    foreach ($c in $m.Groups['a'].Captures) {
+      $t = $c.Value.Replace('"', '').Replace("'", '')
+      if ($next) { if ($next -eq 'dest') { $dests.Add($t) } elseif ($next -eq 'map') { foreach ($p in $t.Split(',')) { $q = $p.Split(':'); $dests.Add($q[[Math]::Min(2, $q.Length - 1)]) } }; $next = ''; continue }
+      if ($kind -eq 'ps' -and $t.StartsWith('-')) {
+        if ($t -match '^-(Uri|Proxy)$') { $next = 'dest' }
+        elseif ($t -match '^-(Uri|Proxy):(.+)$') { $dests.Add($Matches[2]); $positional++ }
+        elseif ($t -notmatch ':' -and $t -notmatch '^-(UseBasicParsing|UseDefaultCredentials|ProxyUseDefaultCredentials|DisableKeepAlive|SkipCertificateCheck|SkipHttpErrorCheck|SkipHeaderValidation|AllowUnencryptedAuthentication|NoProxy|PassThru|Resume|FollowRelLink|Verbose|Debug)$') { $next = 'skip' }
+        if ($t -match '^-Uri') { $positional++ }
+        continue
+      }
+      if ($t.StartsWith('--')) {
+        if ($t -match '^--(url|proxy|proxy1\.0|preproxy|socks4a?|socks5|socks5-hostname)$') { $next = 'dest' }
+        elseif ($t -match '^--(connect-to|resolve)$') { $next = 'map' }
+        elseif ($t -match $long) { $next = 'skip' }
+        continue
+      }
+      if ($t.StartsWith('-')) {
+        for ($i = 1; $i -lt $t.Length; $i++) {
+          if ($short.IndexOf($t[$i]) -lt 0) { continue }
+          $isProxy = ($kind -eq 'curl' -and $t[$i] -ceq 'x')
+          if ($i -eq $t.Length - 1) { $next = if ($isProxy) { 'dest' } else { 'skip' } } elseif ($isProxy) { $dests.Add($t.Substring($i + 1)) }
+          break
+        }
+        continue
+      }
+      $positional++
+      # curl・wget は引数のすべて、ほかは最初の 1 つだけが宛先
+      if ($positional -eq 1 -or $kind -eq 'curl' -or $kind -eq 'wget') { $dests.Add($t) }
+    }
+    foreach ($d in $dests) {
+      if ([regex]::IsMatch($d, '^https?://', 'IgnoreCase')) { continue }   # http:// のあるものは別に見ている
+      $d = [regex]::Replace($d.ToLowerInvariant(), '^[a-z][a-z0-9+.-]*://', '')
+      $d = [regex]::Replace($d, '^[^/?#]*@', '')
+      if ($d -and -not [regex]::IsMatch($d, '^([$@{}%/\\?#:\[\]*-](?!:1\])|\d+$)')) { $found.Add($d) }
+    }
+  }
+  return , $found
 }
 
 # bash の /c/... や ~ を Windows のパスに直す
@@ -187,11 +270,7 @@ try {
       foreach ($m in $owners) { if (-not (Test-InternalHost ('github.com/' + $m.Groups[2].Value.ToLowerInvariant()))) { $ext = $true } }
       if ($ext) { $h10 = 'GitHub の API への書き込み（社内の組織以外・宛先を特定できない）' }
     } elseif ($isShell -and $command) {
-      $net = [regex]::IsMatch($command, '(^|[\s;&|(`{])(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin|nslookup|Resolve-DnsName|dig|scp|sftp|ftp|tftp|nc|ncat|netcat|telnet)(\.exe)?(\s|$|\))', 'IgnoreCase') -or
-        [regex]::IsMatch($command, 'certutil(\.exe)?\s[^\n]*-urlcache|(^|[\s;&|(])ping(\.exe)?\s[^\n;&|]*?[a-z0-9-]+\.[a-z]{2,}|Net\.WebClient|Download(String|File|Data)|Upload(String|File|Data|Values)|Net\.Http\.HttpClient|Net\.Sockets|\[(System\.)?Net\.Dns\]', 'IgnoreCase') -or
-        [regex]::IsMatch($command, '(py|python3?|node)(\.exe)?\s[^\n]*?-(c|e)\s[^\n]*(requests\.|urllib|http\.client|socket\.|fetch\(|https?\.(get|request)|XMLHttpRequest|net\.connect|dns\.)', 'IgnoreCase') -or
-        # git の送り先を社外に向ける・URL を直接指定して push する
-        [regex]::IsMatch($command, '(^|[\s;&|(])git(\.exe)?\s+(remote\s+(add|set-url)\b|push\s[^\n;&|]*(https?://|[\w.-]+@[\w.-]+:))', 'IgnoreCase')
+      $net = Test-NetCommand $command
       if ($net) {
         $hosts = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($command, 'https?://([^\s"''`<>()|;]+)', 'IgnoreCase')) { $hosts.Add($m.Groups[1].Value.ToLowerInvariant()) }
@@ -203,7 +282,14 @@ try {
           $name = ($hst -split '[/?#]')[0]
           if (-not (Test-InternalHost $hst) -and -not $outside.Contains($name) -and $outside.Count -lt 3) { $outside.Add($name) }
         }
-        if ($hosts.Count -eq 0) { $h10 = '通信先を特定できない外部への通信' }
+        # http:// のある宛先が社内だけでも、http:// を省いた社外の宛先が混ざっていれば確認する
+        if ($hosts.Count -gt 0 -and $outside.Count -eq 0) {
+          foreach ($hst in (Get-BareHosts $command)) {
+            $name = ($hst -split '[/?#]')[0]
+            if (-not (Test-InternalHost $hst) -and -not $outside.Contains($name) -and $outside.Count -lt 3) { $outside.Add($name) }
+          }
+        }
+        if ($hosts.Count -eq 0) { if (-not (Test-LocalCurlOnly $command)) { $h10 = '通信先を特定できない外部への通信' } }
         elseif ($outside.Count -gt 0) { $h10 = "社外への通信（$($outside -join '、')）" }
       }
     }

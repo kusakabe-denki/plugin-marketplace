@@ -24,7 +24,7 @@
 | H7 | ツールの実行前 | 誰でもアクセスできる状態にする公開 | なし | 確認 |
 | H8 | 設定の変更時 | 作業中の設定ファイルの変更。本番ではプロジェクトの設定の変更を、実行中のセッションに反映させない（個人の設定は記録だけ） | 記録 | 止める |
 | H9 | ツールの実行後・文書を読む前 | 取り込んだ内容（Web・ファイル・コマンド・メール等の MCP）の見えない文字を除き、隠れた指示を Claude と利用者に知らせる。Word・Excel・PowerPoint・PDF の白い文字・極小の文字・非表示のシート／行／スライド・コメント・プロパティ | 注意 | 注意 |
-| H10 | ツールの実行前 | 外部への持ち出しの経路（社外への curl・Invoke-WebRequest 等、DNS の問い合わせ、送信する one-liner、データを埋めた URL の WebFetch・ブラウザの移動、ブラウザのページ内スクリプトからの社外への通信、gh gist・gh release upload・社内の組織以外への gh api の書き込み、社外への git remote add／set-url・URL 指定の git push） | 注意 | 確認 |
+| H10 | ツールの実行前 | 外部への持ち出しの経路（社外への curl・Invoke-WebRequest 等、DNS の問い合わせ、送信する one-liner、データを埋めた URL の WebFetch・ブラウザの移動、ブラウザのページ内スクリプトからの社外への通信、gh gist・gh release upload・社内の組織以外への gh api の書き込み、社外への git remote add／set-url・URL 指定の git push）。宛先を localhost・127.0.0.1・[::1] と書いた curl だけなら、http:// が無くても確認しない。http:// のある宛先が社内だけでも、curl・wget・Invoke-WebRequest・nc 等の引数に http:// を省いた社外の宛先があれば確認する | 注意 | 確認 |
 | H11 | ツールの実行前 | Claude Code・VS Code の設定・フック・MCP 定義の書き換え、検知の記録（`ClaudeGuard`）の削除・書き換え、定期タスク（スケジュール実行）の作成・変更 | 注意 | 確認 |
 | H12 | 起動時 | リポジトリの罠（設定のフック・API の接続先の変更・MCP の定義・VS Code の自動承認や自動タスク・npm install で動く通信・CLAUDE.md や README 等の隠れた指示）。開くたびに調べ、まだ知らせていないものだけ知らせる | お知らせ | お知らせ |
 | H13 | 起動時 | 全社プラグインの版の確認。配布元の写し（組織設定の ref で取得済み）より古ければ、`claude plugin update` で自分を更新する（1日1回まで。起動し直すと新しい版で動く）。1日1回、動いている版を管理者の監視画面へ送る | 自動更新 | 自動更新 |
