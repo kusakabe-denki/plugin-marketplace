@@ -60,6 +60,7 @@ function Test-LocalCurlOnly([string]$command) {
 # 変数だけの宛先（$U・$U$p）は中身が分からないので取り出さない
 function Get-BareHosts([string]$command) {
   $found = [System.Collections.Generic.List[string]]::new()
+  $seen = [System.Collections.Generic.HashSet[string]]::new()   # 同じ宛先は 1 回だけ返す（長い入力で時間切れにしないため）
   $tok = '(?>(?:"(?:[^"\\]|\\.)*"|''[^'']*''|\$\([^()]*\)|\\[^\r\n]|[^\s"''`;|&()<>\\])+)'
   $redir = '(?:\d?>>?|&>>?|\d?<)[ \t]*(?:&\d|' + $tok + ')'
   $start = '(?:^|[\n;|&(`{=]|(?<![\w-])(?:do|then|else|if|while|until|time|exec|command|env|nohup|sudo|!)[ \t]|\bxargs\b[^\n;|&]{0,80}?[ \t]|(?:[ \t]-c|\beval)[ \t]+["''])[ \t]*(?:\w+=(?:' + $tok + ')?[ \t]+)*(?:timeout[ \t]+(?:-\S+[ \t]+)*\S+[ \t]+)?'
@@ -106,7 +107,7 @@ function Get-BareHosts([string]$command) {
       if ([regex]::IsMatch($d, '^https?://', 'IgnoreCase')) { continue }   # http:// のあるものは別に見ている
       $d = [regex]::Replace($d.ToLowerInvariant(), '^[a-z][a-z0-9+.-]*://', '')
       $d = [regex]::Replace($d, '^[^/?#]*@', '')
-      if ($d -and -not [regex]::IsMatch($d, '^([$@{}%/\\?#:\[\]*-](?!:1\])|\d+$)')) { $found.Add($d) }
+      if ($d -and -not [regex]::IsMatch($d, '^([$@{}%/\\?#:\[\]*-](?!:1\])|\d+$)') -and $seen.Add($d)) { $found.Add($d) }
     }
   }
   return , $found
@@ -160,6 +161,20 @@ function Resolve-HostVariable([string]$command, [string]$hostText) {
   # 変数の名前が、上の代入のほかにも出てくるときは、値を決めきれない
   if ($known -eq 0 -or [regex]::Matches($command, '(?<![\w-]|\$|\$\{)' + $n + '(?!\w)').Count -ne $known) { return $null }
   return , $values
+}
+
+# Google のストレージは、社外の人のバケットも同じホスト名になる。そこへ書き込む（ファイル・データを送る）コマンドか。読み取りは対象外
+function Test-BucketUpload([string]$command) {
+  $bucket = '(?i:(?<![\w-])storage\.googleapis\.com(?![\w.-])|\.googleapis\.com(?::\d+)?/(?:resumable/)?upload/)'
+  if (-not [regex]::IsMatch($command, $bucket)) { return $false }
+  # 宛先が変数のときは、変数にストレージの URL が入っていれば、書き込みとみなす
+  $inVar = [regex]::IsMatch($command, '(?:\w=["'']?[^\s"'']*|\bfor[ \t]+\w+[ \t]+in[ \t][^\n;]*)' + $bucket)
+  # curl・wget は 1 つずつ、その引数だけを見る（ほかの宛先への送信や、cut -d・gcloud の --format などを読み違えないため）
+  $opt = '[ \t](?:-[sSfkLivgNnq#]*(?:[TdF]|X[ \t]*["'']?(?:POST|PUT|PATCH))|--(?:upload-file|data(?:-[a-z]+)?|json|form(?:-string)?|post-data|post-file|body-data|body-file)(?=[ \t=])|--(?:request|method)[ \t=]+["'']?(?:POST|PUT|PATCH))'
+  foreach ($m in [regex]::Matches($command, '(?<![\w.-])(?i:curl|wget)(?:\.exe)?(?>(?:"[^"]*"|''[^'']*''|\$\([^()]*\)|\\\r?\n|[^\n;|&"'')])*)')) {
+    if ([regex]::IsMatch($m.Value, $opt) -and ([regex]::IsMatch($m.Value, $bucket) -or ($inVar -and $m.Value.Contains('$')))) { return $true }
+  }
+  return [regex]::IsMatch($command, '(?<=\s)-(?:InFile|Body|Form)\b|-Method[ \t:]+["'']?(?:Post|Put|Patch)|\.(?:post|put|patch)\(|\bmethod["'']?\s*[=:]\s*["''](?:POST|PUT|PATCH)|Upload(?:String|File|Data|Values)', 'IgnoreCase')
 }
 
 # bash の /c/... や ~ を Windows のパスに直す
@@ -233,7 +248,8 @@ try {
   $short = if ($tool.StartsWith('mcp__')) { $tool.Substring($tool.LastIndexOf('__') + 2) } else { '' }
   # 「sharepoint」の中の share に当たって、検索やファイルの作成・変更まで確認になっていたので、製品名を除いてから判定する
   $h3Name = [regex]::Replace($tool, 'sharepoint', '', 'IgnoreCase')
-  $h3Hit = $short -and ([regex]::IsMatch($h3Name, 'send|share|forward|reply|post|create_event|update_event|invite', 'IgnoreCase') -or
+  # アプリの中の、セッション同士の連絡（ccd_session_mgmt の send_message）は外部への送信ではない
+  $h3Hit = $short -and -not $tool.StartsWith('mcp__ccd_session_mgmt__') -and ([regex]::IsMatch($h3Name, 'send|share|forward|reply|post|create_event|update_event|invite', 'IgnoreCase') -or
     [regex]::IsMatch($short, '^sharepoint_.*(delete|remove|trash|permission|link)', 'IgnoreCase'))
   if ($m3 -ne 'off' -and $h3Hit -and (Get-GuardMode 'H3_TEAMS') -eq 'off' -and [regex]::IsMatch($short, '^teams_(send|reply|post)_', 'IgnoreCase')) {
     # 確認はしない（許可も出さず、自動モードの審査に任せる）。後から追えるように記録だけ残す
@@ -339,12 +355,15 @@ try {
         # http:// のある宛先が社内だけでも、http:// を省いた社外の宛先が混ざっていれば確認する
         if ($hosts.Count -gt 0 -and $outside.Count -eq 0) {
           foreach ($hst in (Get-BareHosts $command)) {
+            if ($outside.Count -ge 3) { break }
             $name = ($hst -split '[/?#]')[0]
             if (-not (Test-InternalHost $hst) -and -not $outside.Contains($name) -and $outside.Count -lt 3) { $outside.Add($name) }
           }
         }
+        $bucket = $hosts.Count -gt 0 -and $outside.Count -eq 0 -and (Test-BucketUpload $command)
         if ($hosts.Count -eq 0) { if (-not (Test-LocalCurlOnly $command)) { $h10 = '通信先を特定できない外部への通信' } }
         elseif ($outside.Count -gt 0) { $h10 = "社外への通信（$($outside -join '、')）" }
+        elseif ($bucket) { $h10 = 'Google のストレージへの書き込み（社外の人のバケットでも同じ宛先になるため、バケットの名前を確かめる）' }
       }
     }
     if ($h10) {
@@ -435,10 +454,10 @@ try {
 
     # ---- H4 Cloud Run への直接デプロイ ----
     $m4 = Get-GuardMode 'H4'
-    if ($m4 -ne 'off' -and [regex]::IsMatch($command, 'gcloud\s+run\s+deploy|(^|[\s;&|(])(bash\s+|sh\s+|\./)deploy\.sh\b|clasp\s+(push|deploy)\b', 'IgnoreCase')) {
+    if ($m4 -ne 'off' -and [regex]::IsMatch($command, 'gcloud\s+run\s+deploy|(^|[\s;&|(])(bash\s+|sh\s+|\./)deploy\.sh\b', 'IgnoreCase')) {
       Write-GuardLog 'tool-guard' "H4-$m4" 'deploy'
       if ($m4 -eq 'block') { Add-Result 'block' '本番・検証の Cloud Run へは、デプロイ受付（kusakabe-deploy）を通してデプロイしてください。直接のデプロイは会社のルールで止めています。' }
-      else { Add-Result 'warn' 'お知らせ：会社のデプロイは、デプロイ受付（kusakabe-deploy）経由に移行中です。使える場合は受付経由でデプロイしてください（移行の完了後は、直接のデプロイは止まります）。' }
+      else { Add-Result 'warn' 'お知らせ：Cloud Run のアプリは、デプロイ受付（kdeploy）を通して出すのが会社のルールです。受付に移していないアプリだけ、直接デプロイしてください。' }
     }
   }
 

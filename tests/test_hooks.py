@@ -102,6 +102,8 @@ CASES = [
     # ---- H3 外部への送信 ----
     ("H3 段階2：メール送信は確認", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["c@example.co.jp"], "subject": "見積書の送付", "body": "…"}), S2, "ask"),
     ("H3 段階2：Teams 投稿は確認", "pretool-guard.ps1", T("mcp__m365__teams_send_chat_message", {"chat_id": "x", "message": "…"}), S2, "ask"),
+    ("H3 アプリの中の、セッション同士の連絡は対象外", "pretool-guard.ps1", T("mcp__ccd_session_mgmt__send_message", {"session_id": "x", "message": "…"}), S2, "none"),
+    ("H3 ほかの MCP の send_message は確認", "pretool-guard.ps1", T("mcp__chat__send_message", {"to": "x", "message": "…"}), S2, "ask"),
     ("H3 メールの検索は対象外", "pretool-guard.ps1", T("mcp__m365__outlook_email_search", {"query": "見積"}), S2, "none"),
     ("H3 Teams 確認なし：チャットの投稿", "pretool-guard.ps1", T("mcp__m365__teams_send_chat_message", {"chatId": "x", "body": "…"}), S2T, "none"),
     ("H3 Teams 確認なし：チャネルの投稿", "pretool-guard.ps1", T("mcp__m365__teams_send_channel_message", {"teamId": "T", "channelId": "c", "body": "…"}), S2T, "none"),
@@ -120,6 +122,7 @@ CASES = [
     ("H4 gcloud run deploy は注意", "pretool-guard.ps1", T("Bash", {"command": "gcloud run deploy app-x --source . --region asia-northeast1"}), S2, "warn"),
     ("H4 bash deploy.sh は注意", "pretool-guard.ps1", T("Bash", {"command": "cd /c/proj && bash deploy.sh"}), S1, "warn"),
     ("H4 受付自身のデプロイスクリプトは対象外", "pretool-guard.ps1", T("Bash", {"command": "bash infra/deploy_gateway.sh"}), S2, "none"),
+    ("H4 GAS の clasp は対象外", "pretool-guard.ps1", T("Bash", {"command": "clasp push --force && clasp deploy -i x"}), S2, "none"),
     ("H4 kdeploy は対象外", "pretool-guard.ps1", T("Bash", {"command": "py -3 kdeploy.py deploy --dir ."}), S2, "none"),
     ("H4 block にすると止める", "pretool-guard.ps1", T("Bash", {"command": "gcloud run deploy app-x --source ."}), {"KUSAKABE_GUARD_H4": "block"}, "deny"),
     # ---- H6 取り返しのつかない操作 ----
