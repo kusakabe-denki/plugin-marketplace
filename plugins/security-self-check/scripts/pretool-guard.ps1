@@ -31,7 +31,8 @@ function Test-InternalHost([string]$hostPath) {
 
 # 通信するコマンドを含むか
 function Test-NetCommand([string]$command) {
-  return ([regex]::IsMatch($command, '(^|[\s;&|(`{])(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin|nslookup|Resolve-DnsName|dig|scp|sftp|ftp|tftp|nc|ncat|netcat|telnet)(\.exe)?(\s|$|\))', 'IgnoreCase') -or
+  # 引用符・パスの直後（bash -c 'curl …'・/usr/bin/curl …）も見る。nc は、設備の「NC 装置」「NC = 85」と読み違えないよう、後ろに引数があるときだけ
+  return ([regex]::IsMatch($command, '(^|[\s;&|(`{"''/])(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin|nslookup|Resolve-DnsName|dig|scp|sftp|ftp|tftp|nc(?=(?:\.exe)?[ \t]+[A-Za-z0-9.$"''\[<\\{-])|ncat|netcat|telnet)(\.exe)?(\s|$|\))', 'IgnoreCase') -or
     [regex]::IsMatch($command, 'certutil(\.exe)?\s[^\n]*-urlcache|(^|[\s;&|(])ping(\.exe)?\s[^\n;&|]*?[a-z0-9-]+\.[a-z]{2,}|Net\.WebClient|Download(String|File|Data)|Upload(String|File|Data|Values)|Net\.Http\.HttpClient|Net\.Sockets|\[(System\.)?Net\.Dns\]', 'IgnoreCase') -or
     [regex]::IsMatch($command, '(py|python3?|node)(\.exe)?\s[^\n]*?-(c|e)\s[^\n]*(requests\.|urllib|http\.client|socket\.|fetch\(|https?\.(get|request)|XMLHttpRequest|net\.connect|dns\.)', 'IgnoreCase') -or
     # git の送り先を社外に向ける・URL を直接指定して push する
@@ -61,8 +62,8 @@ function Get-BareHosts([string]$command) {
   $found = [System.Collections.Generic.List[string]]::new()
   $tok = '(?>(?:"(?:[^"\\]|\\.)*"|''[^'']*''|\$\([^()]*\)|\\[^\r\n]|[^\s"''`;|&()<>\\])+)'
   $redir = '(?:\d?>>?|&>>?|\d?<)[ \t]*(?:&\d|' + $tok + ')'
-  $start = '(?:^|[\n;|&(`{=]|(?<![\w-])(?:do|then|else|if|while|until|time|exec|command|env|nohup|sudo|!)[ \t]|\bxargs\b[^\n;|&]{0,80}?[ \t]|[ \t]-c[ \t]+["''])[ \t]*(?:\w+=(?:' + $tok + ')?[ \t]+)*(?:timeout[ \t]+(?:-\S+[ \t]+)*\S+[ \t]+)?'
-  $re = $start + '(?<n>curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|nc|ncat|netcat|telnet|ftp|tftp)(?:\.exe)?(?:(?:[ \t]|[\\`]\r?\n)+(?>' + $redir + '|(?<a>' + $tok + ')))+'
+  $start = '(?:^|[\n;|&(`{=]|(?<![\w-])(?:do|then|else|if|while|until|time|exec|command|env|nohup|sudo|!)[ \t]|\bxargs\b[^\n;|&]{0,80}?[ \t]|(?:[ \t]-c|\beval)[ \t]+["''])[ \t]*(?:\w+=(?:' + $tok + ')?[ \t]+)*(?:timeout[ \t]+(?:-\S+[ \t]+)*\S+[ \t]+)?'
+  $re = $start + '(?:[\w.~-]*/)*(?<n>curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|nc|ncat|netcat|telnet|ftp|tftp)(?:\.exe)?(?:(?:[ \t]|[\\`]\r?\n)+(?>' + $redir + '|(?<a>' + $tok + ')))+'
   foreach ($m in [regex]::Matches($command, $re, 'IgnoreCase')) {
     $name = $m.Groups['n'].Value.ToLowerInvariant()
     $kind = if ($name -eq 'curl' -or $name -eq 'wget') { $name } elseif ($name.StartsWith('i')) { 'ps' } else { 'nc' }
@@ -109,6 +110,38 @@ function Get-BareHosts([string]$command) {
     }
   }
   return , $found
+}
+
+# 実行されない文章（コミットの説明・ファイルに書く本文・検索する語・表示する文・sed の置き換えの文）を取り除く
+# 文章の中の「curl」などの語を、通信と読み違えないため。次のときは取り除かず、今までどおり調べる
+#   ・文章をシェルや Python に渡して動かす書き方
+#   ・書いた先のファイルが、同じコマンドの中にもう一度出てくる（書いてすぐ動かすことがあるため。.md・.csv・.json は除く）
+function Remove-InertText([string]$command) {
+  if ([regex]::IsMatch($command, '(?<![\w-])(eval|xargs|source)(?![\w-])|(\||<\()[ \t]*(sudo[ \t]+)?(sh|bash|zsh|dash|py|python3?|node|perl|pwsh|powershell)(\.exe)?(?![\w-])|(?<![\w-])(sh|bash|zsh|dash)[ \t]+(-\w+[ \t]+)*(<<|[^\s;&|]*\.sh\b)', 'IgnoreCase')) { return $command }
+  $str = '(?:''[^'']*''|"[^"$`\\]*")'
+  $file = '(?<f>"[^"`\n]+"|''[^''\n]+''|[^\s"''`;|&()<>]+)'
+  $to = '(?:[ \t]*>>?[ \t]*' + $file + ')?'
+  # 'EOF' のように引用符つきの見出しだけ（引用符が無いと、本文の中の $( ) が実行される）
+  $here = '(?m)(?:^|(?<=[;&|])[ \t]*)(?:cat|git[ \t]+commit\b[^\n;&|<>]*)' + $to + '[ \t]*<<-?[ \t]*(?<q>[''"])(?<e>\w+)\k<q>' + $to + '[ \t]*\n[\s\S]*?^[ \t]*\k<e>[ \t]*$'
+  $words = '(?<=^|[;&|\n][ \t]*)(?:grep|egrep|fgrep|rg|echo|git[ \t]+commit)(?:[ \t]+(?>' + $str + '|[^\s"''`$;|&()<>]+))+' + $to
+  # sed は s/…/…/ の形だけ（e の命令・フラグはコマンドを実行できるため）
+  $part = '(?:\\[^\n]|(?!\k<d>)[^\\''\n])*'
+  $sed = '(?<=^|[;&|\n][ \t]*)sed(?:[ \t]+(?>-[nEri]+|-e|''[ \t]*(?:\d+(?:,\d+)?)?s(?<d>[/|#])' + $part + '\k<d>' + $part + '\k<d>[gpiI\d]*[ \t]*''))+[ \t]+' + $file
+  foreach ($re in @($here, $words, $sed)) {
+    $sb = [System.Text.StringBuilder]::new(); $pos = 0
+    foreach ($m in [regex]::Matches($command, $re)) {
+      $keep = $false
+      foreach ($c in $m.Groups['f'].Captures) {
+        $name = ($c.Value.Trim('"', "'") -split '[/\\]')[-1]
+        if ($name -eq 'null' -or $name -match '\.(md|csv|json)$') { continue }
+        if (-not $name -or $command.IndexOf($name) -ne $command.LastIndexOf($name)) { $keep = $true }
+      }
+      if ($keep) { continue }
+      [void]$sb.Append($command, $pos, $m.Index - $pos).Append(' '); $pos = $m.Index + $m.Length
+    }
+    $command = $sb.Append($command, $pos, $command.Length - $pos).ToString()
+  }
+  return $command
 }
 
 # bash の /c/... や ~ を Windows のパスに直す
@@ -270,7 +303,7 @@ try {
       foreach ($m in $owners) { if (-not (Test-InternalHost ('github.com/' + $m.Groups[2].Value.ToLowerInvariant()))) { $ext = $true } }
       if ($ext) { $h10 = 'GitHub の API への書き込み（社内の組織以外・宛先を特定できない）' }
     } elseif ($isShell -and $command) {
-      $net = Test-NetCommand $command
+      $net = (Test-NetCommand $command) -and (Test-NetCommand (Remove-InertText $command))
       if ($net) {
         $hosts = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($command, 'https?://([^\s"''`<>()|;]+)', 'IgnoreCase')) { $hosts.Add($m.Groups[1].Value.ToLowerInvariant()) }

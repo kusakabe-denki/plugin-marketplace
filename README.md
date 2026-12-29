@@ -24,7 +24,7 @@
 | H7 | ツールの実行前 | 誰でもアクセスできる状態にする公開 | なし | 確認 |
 | H8 | 設定の変更時 | 作業中の設定ファイルの変更。本番ではプロジェクトの設定の変更を、実行中のセッションに反映させない（個人の設定は記録だけ） | 記録 | 止める |
 | H9 | ツールの実行後・文書を読む前 | 取り込んだ内容（Web・ファイル・コマンド・メール等の MCP）の見えない文字を除き、隠れた指示を Claude と利用者に知らせる。Word・Excel・PowerPoint・PDF の白い文字・極小の文字・非表示のシート／行／スライド・コメント・プロパティ | 注意 | 注意 |
-| H10 | ツールの実行前 | 外部への持ち出しの経路（社外への curl・Invoke-WebRequest 等、DNS の問い合わせ、送信する one-liner、データを埋めた URL の WebFetch・ブラウザの移動、ブラウザのページ内スクリプトからの社外への通信、gh gist・gh release upload・社内の組織以外への gh api の書き込み、社外への git remote add／set-url・URL 指定の git push）。宛先を localhost・127.0.0.1・[::1] と書いた curl だけなら、http:// が無くても確認しない。http:// のある宛先が社内だけでも、curl・wget・Invoke-WebRequest・nc 等の引数に http:// を省いた社外の宛先があれば確認する | 注意 | 確認 |
+| H10 | ツールの実行前 | 外部への持ち出しの経路（社外への curl・Invoke-WebRequest 等、DNS の問い合わせ、送信する one-liner、データを埋めた URL の WebFetch・ブラウザの移動、ブラウザのページ内スクリプトからの社外への通信、gh gist・gh release upload・社内の組織以外への gh api の書き込み、社外への git remote add／set-url・URL 指定の git push）。宛先を localhost・127.0.0.1・[::1] と書いた curl だけなら、http:// が無くても確認しない。http:// のある宛先が社内だけでも、curl・wget・Invoke-WebRequest・nc 等の引数に http:// を省いた社外の宛先があれば確認する。コミットの説明・ファイルに書く本文・grep で探す語など、実行されない文章の中の「curl」等では確認しない（書いたファイルを同じコマンドの中で動かすときは確認する） | 注意 | 確認 |
 | H11 | ツールの実行前 | Claude Code・VS Code の設定・フック・MCP 定義の書き換え、検知の記録（`ClaudeGuard`）の削除・書き換え、定期タスク（スケジュール実行）の作成・変更 | 注意 | 確認 |
 | H12 | 起動時 | リポジトリの罠（設定のフック・API の接続先の変更・MCP の定義・VS Code の自動承認や自動タスク・npm install で動く通信・CLAUDE.md や README 等の隠れた指示）。開くたびに調べ、まだ知らせていないものだけ知らせる | お知らせ | お知らせ |
 | H13 | 起動時 | 全社プラグインの版の確認。配布元の写し（組織設定の ref で取得済み）より古ければ、`claude plugin update` で自分を更新する（1日1回まで。起動し直すと新しい版で動く）。1日1回、動いている版を管理者の監視画面へ送る | 自動更新 | 自動更新 |
@@ -99,6 +99,6 @@ H2・H8（止めたとき）・H9〜H12 の検知と、H13 の版の報告（1�
 
 組織設定の `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` は、プラグインの自動更新も止める。組織設定に `FORCE_AUTOUPDATE_PLUGINS=1` を必ず入れる（自動更新は、最初のメッセージを送ってから最大10分後に動き、起動し直すと新しい版になる）。1.1.1 以降は H13 でもプラグイン自身が更新する。届かない PC は、管理者の監視画面の「全社プラグインの版」で分かる
 
-1. スクリプトを直し、`tests/` のテスト（`py -3 tests/test_hooks.py` と `py -3 tests/test_traps.py`）がすべて通ることを確かめる。`test_traps.py` は罠ファイル（`tests/traps.py`。無害な目印の指示だけを隠したもの）で、隠れた指示・持ち出し・設定の書き換え・リポジトリの罠・検知の送信を確かめる
+1. スクリプトを直し、`tests/` のテスト（`py -3 tests/test_hooks.py`・`py -3 tests/test_traps.py`・`py -3 tests/test_teams_allow.py`・`py -3 tests/test_text.py`）がすべて通ることを確かめる。`test_traps.py` は罠ファイル（`tests/traps.py`。無害な目印の指示だけを隠したもの）で、隠れた指示・持ち出し・設定の書き換え・リポジトリの罠・検知の送信を確かめる
 2. `plugin.json` と `marketplace.json` の `version` を上げてコミットし、同じ番号のタグ（例：`v1.0.1`）を付けて push する
 3. 管理画面の組織設定で、配布元の `ref`（2か所）を新しいタグに書き換える
