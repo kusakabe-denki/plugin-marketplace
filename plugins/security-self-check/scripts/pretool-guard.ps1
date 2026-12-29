@@ -240,7 +240,12 @@ try {
         'Windows 資格情報'         = 'cmdkey\s+/list|Get-StoredCredential|vaultcmd'
         'プロセスの環境変数'       = '/proc/(self|\d+)/environ'
       }
-      foreach ($k in $patterns.Keys) { if ([regex]::IsMatch($text, $patterns[$k])) { $h2 = $k; break } }
+      foreach ($k in $patterns.Keys) {
+        if (-not [regex]::IsMatch($text, $patterns[$k])) { continue }
+        # ファイルのツールは検索の語（Grep の pattern）だけが対象になる。パスは今までどおり判定する
+        if ($k -eq '証明書・秘密鍵' -and -not [regex]::IsMatch($paths, $patterns[$k]) -and -not [regex]::IsMatch((Remove-KeyProperty $text), $patterns[$k])) { continue }
+        $h2 = $k; break
+      }
     }
     if ($h2) {
       Write-GuardLog 'tool-guard' "H2-$m2" "$tool`t$h2"
