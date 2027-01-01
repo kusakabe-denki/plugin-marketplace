@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -163,8 +164,12 @@ CASES = [
 
 ng = 0
 times = []
-for name, script, data, env, expect in CASES:
-    code, out, sec = run(script, data, env)
+with ThreadPoolExecutor(4) as ex:
+    # 実行前の検査（pretool-guard）は互いに独立しているので同時に流す。ほかは前のケースの記録を見るもの（2 回目は知らせない等）があるので、順番どおりに流す
+    in_order = ex.submit(lambda: {i: run(c[1], c[2], c[3]) for i, c in enumerate(CASES) if c[1] != "pretool-guard.ps1"})
+    at_once = {i: ex.submit(run, c[1], c[2], c[3]) for i, c in enumerate(CASES) if c[1] == "pretool-guard.ps1"}
+    results = [in_order.result()[i] if i not in at_once else at_once[i].result() for i in range(len(CASES))]
+for (name, script, data, env, expect), (code, out, sec) in zip(CASES, results):
     times.append(sec)
     try:
         got = kind(out)

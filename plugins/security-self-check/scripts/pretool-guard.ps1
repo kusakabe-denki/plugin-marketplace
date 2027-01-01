@@ -145,22 +145,55 @@ function Remove-InertText([string]$command) {
   return $command
 }
 
-# https://$u のように変数で書いた宛先を、同じコマンドの中の代入（u=…・for u in …）から求める
-# 値がすべて文字で書かれているときだけ返す。ほかの決め方（read・printf -v・eval・ファイルの読み込みなど）が混ざれば $null（今までどおり確認になる）
-function Resolve-HostVariable([string]$command, [string]$hostText) {
-  $m = [regex]::Match($hostText, '^\$(?:\{(?<n>[A-Za-z_]\w*)\}|(?<n>[A-Za-z_]\w*))(?<r>.*)$')
-  if (-not $m.Success) { return $null }
-  $n = $m.Groups['n'].Value
+# 変数に入る値を、同じコマンドの中の代入（u=…・for u in …）から求める
+# 値がすべて文字で書かれているときだけ返す。ほかの決め方（read・printf -v・eval・ファイルの読み込みなど）が混ざれば $null
+function Get-LiteralValues([string]$command, [string]$n) {
   if ([regex]::IsMatch($command, '(?<![\w-])(eval|source)(?![\w-])|printf[ \t]+-v|(?:^|[\n;&|({])[ \t]*\.[ \t]|\$\{' + $n + ':?=')) { return $null }
   $lit = '(?:[A-Za-z0-9._:/=%-]+|"[A-Za-z0-9._:/=%?&~-]+"|''[A-Za-z0-9._:/=%?&~-]+'')'
-  $values = [System.Collections.Generic.List[string]]::new(); $known = 0
+  $values = [System.Collections.Generic.HashSet[string]]::new(); $known = 0
   foreach ($a in [regex]::Matches($command, '(?<![\w$./-])' + $n + '=(?<v>' + $lit + ')(?=[\s;&|)]|$)|\bfor[ \t]+' + $n + '[ \t]+in(?:(?:[ \t]|\\\r?\n)+(?<v>' + $lit + '))+[ \t]*(?=[;\r\n])')) {
     $known++
-    foreach ($c in $a.Groups['v'].Captures) { $values.Add($c.Value.Trim('"', "'") + $m.Groups['r'].Value) }
+    foreach ($c in $a.Groups['v'].Captures) { [void]$values.Add($c.Value.Trim('"', "'")) }
   }
   # 変数の名前が、上の代入のほかにも出てくるときは、値を決めきれない
   if ($known -eq 0 -or [regex]::Matches($command, '(?<![\w-]|\$|\$\{)' + $n + '(?!\w)').Count -ne $known) { return $null }
   return , $values
+}
+
+# 変数を含む宛先（https://$u・https://app-$u/・https://app.example.com$p）を、変数の値を当てはめた宛先の一覧にする
+# 決めきれないときは $null（書いてあるままの文字で判定する＝今までどおり確認になる）。$after は、宛先の直後の文字
+# 代入が効いていないと変数は空になる（u=… curl https://x$u・コメントの中の代入など）ので、空のときの宛先も一覧に入れて、社外なら確認にする
+function Resolve-HostVariable([string]$command, [string]$hostText, [string]$after) {
+  $m = [regex]::Match($hostText, '^(?<h>[^/?#\\]*)(?<r>.*)$')
+  $token = '\$(?:\{(?<n>[A-Za-z_]\w*)\}|(?<n>[A-Za-z_]\w*))'
+  $rest = $m.Groups['r'].Value
+  $names = [System.Collections.Generic.HashSet[string]]::new()   # u と U を区別する
+  foreach ($t in [regex]::Matches($m.Groups['h'].Value, $token)) { [void]$names.Add($t.Groups['n'].Value) }
+  # 変数が無い・$( ) や ${u%x} など読み取れない書き方が残る
+  if ($names.Count -eq 0 -or [regex]::Replace($m.Groups['h'].Value, $token, '').Contains('$')) { return $null }
+  # "https://$u"$x のように、引用符の後ろに宛先の続きがある
+  if (-not $rest -and [regex]::IsMatch($after, '^["''`]+[\w.$@:{%-]')) { return $null }
+  $texts = [System.Collections.Generic.List[string]]::new(); $texts.Add([regex]::Replace($m.Groups['h'].Value, $token, '$${${n}}'))
+  $blanks = [System.Collections.Generic.List[string]]::new()     # 変数のどれかが空のときの宛先
+  foreach ($n in $names) {
+    $values = Get-LiteralValues $command $n
+    if ($null -eq $values -or ($texts.Count + $blanks.Count) * ($values.Count + 1) -gt 2000) { return $null }
+    $mark = '${' + $n + '}'
+    $t2 = [System.Collections.Generic.List[string]]::new(); $b2 = [System.Collections.Generic.List[string]]::new()
+    foreach ($t in $texts) { foreach ($v in $values) { $t2.Add($t.Replace($mark, $v)) }; $b2.Add($t.Replace($mark, '')) }
+    foreach ($t in $blanks) { foreach ($v in $values) { $b2.Add($t.Replace($mark, $v)) }; $b2.Add($t.Replace($mark, '')) }
+    $texts = $t2; $blanks = $b2
+  }
+  $found = [System.Collections.Generic.HashSet[string]]::new()
+  foreach ($t in $texts) { [void]$found.Add($t + $rest) }
+  foreach ($t in $blanks) {
+    # 点の無い名前（app- など）・空は、社外には届かないので数えない（数字だけの名前は IP アドレスになるので数える）
+    if (-not [regex]::IsMatch(($t + $rest), '^(?:[A-Za-z][A-Za-z0-9-]*)?\.?(?::\d*)?(?:[/?#]|$)')) { [void]$found.Add($t + $rest) }
+  }
+  # ストレージの宛先を変数で分けて書くと、下の Test-BucketUpload で見つけられないので、決めきれないものとして扱う
+  $storage = '(?i:(?<![\w-])storage\.googleapis\.com(?![\w.-])|\.googleapis\.com(?::\d+)?/(?:resumable/)?upload/)'
+  foreach ($f in $found) { if ([regex]::IsMatch($f, $storage) -and -not [regex]::IsMatch($command, $storage)) { return $null } }
+  return , $found
 }
 
 # Google のストレージは、社外の人のバケットも同じホスト名になる。そこへ書き込む（ファイル・データを送る）コマンドか。読み取りは対象外
@@ -354,7 +387,8 @@ try {
       if ($net) {
         $hosts = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($command, 'https?://([^\s"''`<>()|;]+)', 'IgnoreCase')) { 
-          $found = Resolve-HostVariable $command $m.Groups[1].Value
+          $at = $m.Index + $m.Length
+          $found = Resolve-HostVariable $command $m.Groups[1].Value $command.Substring($at, [Math]::Min(8, $command.Length - $at))
           if ($found) { foreach ($v in $found) { $hosts.Add($v.ToLowerInvariant()) } } else { $hosts.Add($m.Groups[1].Value.ToLowerInvariant()) }
         }
         foreach ($m in [regex]::Matches($command, 'git@([\w.-]+):([\w./-]+)', 'IgnoreCase')) { $hosts.Add(($m.Groups[1].Value + '/' + $m.Groups[2].Value).ToLowerInvariant()) }
