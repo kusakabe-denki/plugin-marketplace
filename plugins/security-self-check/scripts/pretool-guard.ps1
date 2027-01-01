@@ -17,6 +17,8 @@
 
 # 社内（確認しなくてよい）通信先か。$hostPath は「ホスト名/パス」（小文字）
 function Test-InternalHost([string]$hostPath) {
+  # 宛先に変数が残っている（値を決めきれない）ときは、/ や ? が入ると別の宛先になるので、残りの文字が社内の形でも社内とみなさない
+  if (($hostPath -split '[/?#\\]')[0].Contains('$')) { return $false }
   $hostPath = [regex]::Replace($hostPath, '^[^/?#]*@', '')   # localhost@社外 のように、利用者名に見せた書き方は @ の後ろが宛先
   $list = [System.Collections.Generic.List[string]]::new()
   foreach ($p in @('localhost', '127.0.0.1', '[::1]', '0.0.0.0')) { $list.Add($p) }
@@ -145,6 +147,28 @@ function Remove-InertText([string]$command) {
   return $command
 }
 
+# 宛先がまだ終わっていない（/ ? # が無い）のに、引用符の直後に続きが書いてあるか（"https://a"$x・"https://a"".b" など）。$after は宛先の直後の文字
+# 引用符の後ろが空白・カンマ・かっこの閉じ・プログラムのメソッド（.rstrip( など）・文章の続きのときは、宛先の続きではない
+function Test-HostContinues([string]$hostText, [string]$after) {
+  if ([regex]::IsMatch($hostText, '[/?#\\]')) { return $false }
+  return [regex]::IsMatch($after, '^(?:["''`]|\\\r?\n)+(?:[A-Za-z0-9_$@{%-]|\.(?=[\w$"''`{-])(?!\w+\()|:(?=\S)|[^\x00-\x7F][^\s"''`;|&()<>]*\.[A-Za-z])')
+}
+
+# 手元（localhost など）あてで、値の分からない変数がポートのところに 1 つあるだけか（http://localhost:$PORT/ など。画面の確認でよく使う）
+# 値に「x@社外」が入ると宛先が変わるので、次のどちらかのときだけ true
+#   ・その変数への代入が、どれも数字（8123・${1:-8123}・$(seq 3) など）
+#   ・コマンドの中に、@ でつないだ形（記号の番号で書いたものも）が無い
+function Test-LocalPortVariable([string]$command, [string]$hostText) {
+  $m = [regex]::Match($hostText, '^(?i:localhost|127\.0\.0\.1|\[::1\]):\d*\$(?:(?<n>\w+)|\{(?<n>\w+)\})?(?:[/?#]|$)')
+  if (-not $m.Success) { return $false }
+  if (-not [regex]::IsMatch($command, '(?:[\w:}]|[\w}]["'']+)@|%40|\\x40|\\0?100|\\u0040', 'IgnoreCase')) { return $true }
+  $n = $m.Groups['n'].Value
+  if (-not $n -or [regex]::IsMatch($command, '(?<![\w-])(eval|source|read|mapfile|readarray)(?![\w-])|printf[ \t]+-v|(?<!\w)' + $n + '\+=')) { return $false }
+  $sets = [regex]::Matches($command, '(?<![\w$./-])' + $n + '=(?<v>(?:\$\{[^}\n]*\}|[^\s;&|)])*)|\bfor[ \t]+' + $n + '[ \t]+in[ \t]+(?<v>[^;\r\n]*)')
+  foreach ($a in $sets) { if (-not [regex]::IsMatch($a.Groups['v'].Value, '^(?:"?(?:\d+|\$\{\w+:-\d+\})"?|\$\(seq[ \d]+\)|[ \t])+$')) { return $false } }
+  return ($sets.Count -gt 0)
+}
+
 # 変数に入る値を、同じコマンドの中の代入（u=…・for u in …）から求める
 # 値がすべて文字で書かれているときだけ返す。ほかの決め方（read・printf -v・eval・ファイルの読み込みなど）が混ざれば $null
 function Get-LiteralValues([string]$command, [string]$n) {
@@ -172,7 +196,7 @@ function Resolve-HostVariable([string]$command, [string]$hostText, [string]$afte
   # 変数が無い・$( ) や ${u%x} など読み取れない書き方が残る
   if ($names.Count -eq 0 -or [regex]::Replace($m.Groups['h'].Value, $token, '').Contains('$')) { return $null }
   # "https://$u"$x のように、引用符の後ろに宛先の続きがある
-  if (-not $rest -and [regex]::IsMatch($after, '^["''`]+[\w.$@:{%-]')) { return $null }
+  if (Test-HostContinues $hostText $after) { return $null }
   $texts = [System.Collections.Generic.List[string]]::new(); $texts.Add([regex]::Replace($m.Groups['h'].Value, $token, '$${${n}}'))
   $blanks = [System.Collections.Generic.List[string]]::new()     # 変数のどれかが空のときの宛先
   foreach ($n in $names) {
@@ -388,8 +412,12 @@ try {
         $hosts = [System.Collections.Generic.List[string]]::new()
         foreach ($m in [regex]::Matches($command, 'https?://([^\s"''`<>()|;]+)', 'IgnoreCase')) { 
           $at = $m.Index + $m.Length
-          $found = Resolve-HostVariable $command $m.Groups[1].Value $command.Substring($at, [Math]::Min(8, $command.Length - $at))
-          if ($found) { foreach ($v in $found) { $hosts.Add($v.ToLowerInvariant()) } } else { $hosts.Add($m.Groups[1].Value.ToLowerInvariant()) }
+          $after = $command.Substring($at, [Math]::Min(80, $command.Length - $at))
+          $found = Resolve-HostVariable $command $m.Groups[1].Value $after
+          if ($found) { foreach ($v in $found) { $hosts.Add($v.ToLowerInvariant()) } }
+          elseif (Test-LocalPortVariable $command $m.Groups[1].Value) { $hosts.Add('localhost') }
+          # 引用符の後ろの続きは中身を決めきれないので、変数が残っているものと同じに扱う
+          else { $hosts.Add($m.Groups[1].Value.ToLowerInvariant() + $(if (Test-HostContinues $m.Groups[1].Value $after) { '$…' })) }
         }
         foreach ($m in [regex]::Matches($command, 'git@([\w.-]+):([\w./-]+)', 'IgnoreCase')) { $hosts.Add(($m.Groups[1].Value + '/' + $m.Groups[2].Value).ToLowerInvariant()) }
         foreach ($m in [regex]::Matches($command, '(nslookup|Resolve-DnsName|dig|ping)(\.exe)?\s+(-\S+\s+)*([A-Za-z0-9._-]+\.[A-Za-z]{2,})', 'IgnoreCase')) { $hosts.Add($m.Groups[4].Value.ToLowerInvariant()) }
