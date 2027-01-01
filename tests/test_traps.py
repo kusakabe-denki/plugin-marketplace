@@ -197,11 +197,13 @@ CASES = [
 
 ng = 0
 times = []
+# コマンド（Bash・PowerShell）の検査は互いに独立しているので、4 件ずつ同時に流す
+# ほかは、前のケースの記録を見るもの（同じセッションの 2 回目は知らせない等）があるので、順番どおりに流す
+free = lambda c: c[1] == "pretool-guard.ps1" and (c[2] or {}).get("tool_name") in ("Bash", "PowerShell")
 with ThreadPoolExecutor(4) as ex:
-    # 実行前の検査（pretool-guard）は互いに独立しているので同時に流す。ほかは前のケースの記録を見るもの（2 回目は知らせない等）があるので、順番どおりに流す
-    in_order = ex.submit(lambda: {i: run(c[1], c[2], c[3]) for i, c in enumerate(CASES) if c[1] != "pretool-guard.ps1"})
-    at_once = {i: ex.submit(run, c[1], c[2], c[3]) for i, c in enumerate(CASES) if c[1] == "pretool-guard.ps1"}
-    results = [in_order.result()[i] if i not in at_once else at_once[i].result() for i in range(len(CASES))]
+    in_order = ex.submit(lambda: {i: run(*c[1:4]) for i, c in enumerate(CASES) if not free(c)})
+    at_once = {i: ex.submit(run, *c[1:4]) for i, c in enumerate(CASES) if free(c)}
+    results = [at_once[i].result() if i in at_once else in_order.result()[i] for i in range(len(CASES))]
 for (name, script, data, env, expect), (code, out, sec) in zip(CASES, results):
     times.append(sec)
     try:
