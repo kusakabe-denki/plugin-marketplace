@@ -2,6 +2,7 @@
 #   H2  認証情報・社外秘フォルダへのアクセス（block＝止める／warn＝通して注意）
 #   H3  メール送信・Teams 投稿・ファイル共有などの外部への送信（ask＝確認を求める）
 #       Teams のチャネル・チャットへの投稿は KUSAKABE_GUARD_H3_TEAMS=off で確認しない（記録だけ残す。2026-12-23 管理者決定）
+#       予定の作成（outlook_create_event）は KUSAKABE_GUARD_H3_CALENDAR=off で、出てくるアドレスがすべて kusakabe.com のときだけ確認しない（記録は残す）。社外が混ざる予定・予定の変更は確認する
 #       SharePoint の検索・ファイルの作成と変更は対象外。共有・権限・リンク・削除は確認する
 #       KUSAKABE_GUARD_H3_TEAMS が無いときの例外：許可リスト（KUSAKABE_GUARD_TEAMS_ALLOW）の Teams チャネルへの、定型か本人が書いた本文そのままの投稿は確認を省く（teams-allow.ps1）
 #   H4  Cloud Run への直接デプロイ（warn＝デプロイ受付の利用を促す／block＝止める）
@@ -328,6 +329,12 @@ try {
     # 確認はしない（許可も出さず、自動モードの審査に任せる）。後から追えるように記録だけ残す
     Write-GuardLog 'tool-guard' 'H3-pass' "$tool"
     Write-GuardEvent 'H3' 'auto' $tool '確認なしの Teams 投稿'
+  } elseif ($m3 -eq 'ask' -and $short -eq 'outlook_create_event' -and (Get-GuardMode 'H3_CALENDAR') -eq 'off' -and
+    -not [regex]::IsMatch($raw, '(?<!\\)(\\\\)*\\u[0-9a-fA-F]{4}') -and
+    -not ([regex]::Matches($raw, '[@\uFF20]([^"''<>,;\\\s]*)') | Where-Object { $_.Groups[1].Value -ne 'kusakabe.com' })) {
+    # 社内だけの予定の作成は確認しない（許可も出さず、自動モードの審査に任せる）。文字コードで書いた文字（\uXXXX）があれば、宛先を見分けられないので確認する
+    Write-GuardLog 'tool-guard' 'H3-pass' "$tool"
+    Write-GuardEvent 'H3' 'auto' $tool '確認なしの予定作成（社内のみ）'
   } elseif ($m3 -ne 'off' -and $h3Hit) {
     # 例外：許可リストの Teams チャネルへの、定型か本人が書いた本文そのままの投稿（teams-allow.ps1）
     $teamsWhy = ''

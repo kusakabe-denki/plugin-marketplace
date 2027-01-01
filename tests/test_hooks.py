@@ -55,6 +55,8 @@ def kind(out):
 S1 = {}
 S2 = {"KUSAKABE_GUARD_STAGE": "2"}
 S2T = {**S2, "KUSAKABE_GUARD_H3_TEAMS": "off"}  # Teams の投稿は確認しない（2026-12-23 管理者決定）
+S2C = {**S2, "KUSAKABE_GUARD_H3_CALENDAR": "off"}  # 社内だけの予定の作成は確認しない
+EV = lambda *a, **k: {"subject": "x", "attendees": [{"email": m} for m in a], **k}
 P = lambda s: {"hook_event_name": "UserPromptSubmit", "prompt": s}
 T = lambda tool, inp: {"session_id": "t", "cwd": f"C:{B}proj", "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp}
 
@@ -128,6 +130,14 @@ CASES = [
     ("H3 Teams 確認なしでもメール送信は確認", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["c@example.co.jp"], "subject": "x"}), S2T, "ask"),
     ("H3 Teams 確認なしでもメールの返信・転送は確認", "pretool-guard.ps1", T("mcp__m365__outlook_forward_mail", {"to": ["c@example.co.jp"]}), S2T, "ask"),
     ("H3 Teams 確認なしでも予定の作成は確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", {"subject": "x"}), S2T, "ask"),
+    ("H3 予定 社内だけなら確認なし", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@kusakabe.com", "b@kusakabe.com")), S2C, "none"),
+    ("H3 予定 設定が無ければ社内だけでも確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@kusakabe.com")), S2, "ask"),
+    ("H3 予定 社外が混ざれば確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@kusakabe.com", "c@example.co.jp")), S2C, "ask"),
+    ("H3 予定 社内を装ったドメインは確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@kusakabe.com.evil.jp")), S2C, "ask"),
+    ("H3 予定 IP アドレスの宛先は確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@[192.0.2.1]")), S2C, "ask"),
+    ("H3 予定 本文に社外のアドレスがあれば確認", "pretool-guard.ps1", T("mcp__m365__outlook_create_event", EV("a@kusakabe.com", body="c@example.co.jp")), S2C, "ask"),
+    ("H3 予定の変更は確認", "pretool-guard.ps1", T("mcp__m365__outlook_update_event", EV("a@kusakabe.com")), S2C, "ask"),
+    ("H3 予定 確認なしでもメール送信は確認", "pretool-guard.ps1", T("mcp__m365__outlook_send_mail", {"to": ["a@kusakabe.com"], "subject": "x"}), S2C, "ask"),
     ("H3 SharePoint の検索は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_search", {"query": "見積"}), S2, "none"),
     ("H3 SharePoint のファイルの作成は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_create_file", {"name": "a.txt"}), S2, "none"),
     ("H3 SharePoint のファイルの変更は対象外", "pretool-guard.ps1", T("mcp__m365__sharepoint_update_file", {"id": "a"}), S2, "none"),
